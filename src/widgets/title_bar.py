@@ -1,0 +1,145 @@
+"""Custom frameless title bar — Neo-Noir Glass Monitor design system."""
+
+import os
+
+from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtGui import QMouseEvent, QPainter, QPixmap
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStyle, QStyleOption, QWidget
+
+
+class TitleBar(QWidget):
+    """Custom title bar: [Icon] [AppName] [Tagline] ...spacer... [About] [Settings] [Min] [Max] [Close]"""
+
+    def __init__(self, parent_window, parent=None):
+        super().__init__(parent)
+        self.setObjectName("titleBar")
+        self.setAutoFillBackground(True)
+        self.setFixedHeight(48)
+        self._parent_window = parent_window
+        self._drag_pos = None
+
+        self._setup_ui()
+
+    def paintEvent(self, event):
+        """Paint QSS background — required for plain QWidget with WA_TranslucentBackground."""
+        opt = QStyleOption()
+        opt.initFrom(self)
+        p = QPainter(self)
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, p, self)
+
+    def _setup_ui(self):
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(16, 0, 12, 0)
+        layout.setSpacing(0)
+
+        # App icon
+        self.app_icon = QLabel()
+        self.app_icon.setFixedSize(22, 22)
+        icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "icon-titlebar.png")
+        if os.path.exists(icon_path):
+            pixmap = QPixmap(icon_path).scaled(
+                22, 22, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
+            self.app_icon.setPixmap(pixmap)
+        layout.addWidget(self.app_icon)
+        layout.addSpacing(10)
+
+        # App name
+        self.app_name = QLabel("UltraFinder")
+        self.app_name.setObjectName("titleBarAppName")
+        layout.addWidget(self.app_name)
+        layout.addSpacing(10)
+
+        # Tagline
+        self.tagline = QLabel("File Explorer for Linux")
+        self.tagline.setObjectName("titleBarTagline")
+        layout.addWidget(self.tagline)
+
+        # Spacer
+        layout.addStretch(1)
+
+        # --- FLAT action icons (About + Settings) grouped tight ---
+        self.about_btn = QPushButton("\u2139")  # info symbol
+        self.about_btn.setObjectName("titleBarAction")
+        self.about_btn.setToolTip("About")
+        self.about_btn.setFixedSize(24, 24)
+        self.about_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout.addWidget(self.about_btn)
+
+        layout.addSpacing(2)
+
+        self.settings_btn = QPushButton("\u2699")  # gear symbol
+        self.settings_btn.setObjectName("titleBarAction")
+        self.settings_btn.setToolTip("Preferences")
+        self.settings_btn.setFixedSize(24, 24)
+        self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout.addWidget(self.settings_btn)
+
+        # 10px gap between action icons and window controls
+        layout.addSpacing(10)
+
+        # --- CIRCULAR window controls (28px per spec) ---
+        self.min_btn = QPushButton("\u2500")  # horizontal line
+        self.min_btn.setObjectName("windowCtrlBtn")
+        self.min_btn.setFixedSize(28, 28)
+        self.min_btn.setToolTip("Minimize")
+        self.min_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.min_btn.clicked.connect(self._on_minimize)
+        layout.addWidget(self.min_btn)
+
+        layout.addSpacing(6)
+
+        self.max_btn = QPushButton("\u25a1")  # square
+        self.max_btn.setObjectName("windowCtrlBtn")
+        self.max_btn.setFixedSize(28, 28)
+        self.max_btn.setToolTip("Maximize")
+        self.max_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.max_btn.clicked.connect(self._on_maximize)
+        layout.addWidget(self.max_btn)
+
+        layout.addSpacing(6)
+
+        self.close_btn = QPushButton("\u2715")  # X
+        self.close_btn.setObjectName("windowCloseBtn")
+        self.close_btn.setFixedSize(28, 28)
+        self.close_btn.setToolTip("Close")
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.clicked.connect(self._on_close)
+        layout.addWidget(self.close_btn)
+
+    def _on_minimize(self):
+        self._parent_window.showMinimized()
+
+    def _on_maximize(self):
+        if self._parent_window.isMaximized():
+            self._parent_window.showNormal()
+        else:
+            self._parent_window.showMaximized()
+
+    def _on_close(self):
+        self._parent_window.close()
+
+    # --- Window drag handling ---
+
+    def mousePressEvent(self, event: QMouseEvent):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = event.globalPosition().toPoint() - self._parent_window.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent):
+        if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            # Un-maximize on drag
+            if self._parent_window.isMaximized():
+                self._parent_window.showNormal()
+                # Recalculate drag position after un-maximize
+                self._drag_pos = QPoint(self.width() // 2, 24)
+            self._parent_window.move(event.globalPosition().toPoint() - self._drag_pos)
+            event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        self._drag_pos = None
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._on_maximize()
