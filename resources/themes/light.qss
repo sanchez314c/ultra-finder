@@ -1,0 +1,374 @@
+/* UltraFinder — Light Theme (XtraFinder-inspired) */
+
+/* ===== Global ===== */
+QMainWindow {
+    background-color: #F5F5F5;
+}
+
+QWidget {
+    font-family: "Inter", "Segoe UI", "Ubuntu", "Cantarell", sans-serif;
+    font-size: 13px;
+    color: #333333;
+}
+
+/* ===== Menu Bar ===== */
+QMenuBar {
+    background-color: #EBEBEB;
+    border-bottom: 1px solid #D0D0D0;
+    padding: 2px 6px;
+}
+
+QMenuBar::item {
+    padding: 4px 10px;
+    border-radius: 4px;
+}
+
+QMenuBar::item:selected {
+    background-color: #007AFF;
+    color: white;
+}
+
+QMenu {
+    background-color: #FFFFFF;
+    border: 1px solid #D0D0D0;
+    border-radius: 6px;
+    padding: 4px 0;
+}
+
+QMenu::item {
+    padding: 6px 28px 6px 12px;
+}
+
+QMenu::item:selected {
+    background-color: #007AFF;
+    color: white;
+    border-radius: 4px;
+    margin: 0 4px;
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: #E0E0E0;
+    margin: 4px 8px;
+}
+
+/* ===== Tab Bar ===== */
+#panelTabBar {
+    background-color: #E8E8E8;
+    border-bottom: 1px solid #D0D0D0;
+}
+
+#panelTabBar::tab {
+    background-color: #DCDCDC;
+    color: #666666;
+    padding: 6px 16px;
+    margin: 3px 1px 0 1px;
+    border: 1px solid #C8C8C8;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    min-width: 100px;
+    max-width: 200px;
+}
+
+#panelTabBar::tab:selected {
+    background-color: #FFFFFF;
+    color: #333333;
+    border-color: #C0C0C0;
+}
+
+#panelTabBar::tab:hover:!selected {
+    background-color: #E2E2E2;
+}
+
+#panelTabBar::close-button {
+    image: url(none);
+    subcontrol-position: right center;
+    padding: 2px;
+}
+
+/* ===== Toolbar ===== */
+#panelToolbar {
+    background-color: #F0F0F0;
+    border-bottom: 1px solid #D8D8D8;
+    padding: 2px 4px;
+    spacing: 2px;
+}
+
+#panelToolbar QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 4px;
+    margin: 1px;
+}
+
+#panelToolbar QToolButton:hover {
+    background-color: rgba(0, 0, 0, 0.06);
+    border-color: rgba(0, 0, 0, 0.08);
+}
+
+#panelToolbar QToolButton:pressed {
+    background-color: rgba(0, 0, 0, 0.1);
+}
+
+#panelToolbar QToolButton:checked {
+    background-color: rgba(0, 122, 255, 0.12);
+    border-color: rgba(0, 122, 255, 0.2);
+}
+
+#panelToolbar QToolButton:disabled {
+    opacity: 0.4;
+}
+
+/* ===== Sidebar ===== */
+#sidebar {
+    background-color: #F0F0F0;
+    border-right: 1px solid #D0D0D0;
+}
+
+#sidebarTree {
+    background-color: transparent;
+    border: none;
+    outline: none;
+}
+
+#sidebarTree::item {
+    padding: 4px 8px;
+    border-radius: 4px;
+    margin: 0 6px;
+}
+
+#sidebarTree::item:selected {
+    background-color: rgba(0, 122, 255, 0.15);
+    color: #007AFF;
+}
+
+#sidebarTree::item:hover:!selected {
+    background-color: rgba(0, 0, 0, 0.04);
+}
+
+/* Section headers in sidebar */
+#sidebarTree::item:disabled {
+    color: #999999;
+    font-size: 11px;
+    font-weight: bold;
+    padding-top: 12px;
+    padding-bottom: 4px;
+    background: transparent;
+}
+
+/* ===== Miller Columns ===== */
+#millerView {
+    background-color: #FFFFFF;
+}
+
+#millerScroll {
+    background-color: #FFFFFF;
+}
+
+#millerContainer {
+    background-color: #FFFFFF;
+}
+
+#millerColumn {
+    background-color: #FFFFFF;
+    border-right: 1px solid #E0E0E0;
+    selection-background-color: #007AFF;
+    selection-color: white;
+}
+
+#millerColumn::item {
+    padding: 3px 8px;
+    min-height: 24px;
+}
+
+#millerColumn::item:selected {
+    background-color: #007AFF;
+    color: white;
+}
+
+#millerColumn::item:hover:!selected {
+    background-color: rgba(0, 122, 255, 0.08);
+}
+
+#millerColumn::item:alternate {
+    background-color: #FAFAFA;
+}
+
+/* Miller column headers */
+#millerColumn QHeaderView::section {
+    background-color: #F5F5F5;
+    border: none;
+    border-right: 1px solid #E0E0E0;
+    border-bottom: 1px solid #E0E0E0;
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #666666;
+}
+
+/* ===== List View ===== */
+#listView {
+    background-color: #FFFFFF;
+    selection-background-color: #007AFF;
+    selection-color: white;
+}
+
+#listView::item {
+    padding: 3px 8px;
+    min-height: 26px;
+}
+
+#listView::item:selected {
+    background-color: #007AFF;
+    color: white;
+}
+
+#listView::item:hover:!selected {
+    background-color: rgba(0, 122, 255, 0.06);
+}
+
+#listView::item:alternate {
+    background-color: #FAFAFA;
+}
+
+#listView QHeaderView::section {
+    background-color: #F5F5F5;
+    border: none;
+    border-right: 1px solid #E0E0E0;
+    border-bottom: 1px solid #D8D8D8;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #666666;
+}
+
+#listView QHeaderView::section:hover {
+    background-color: #EBEBEB;
+}
+
+/* ===== Icon View ===== */
+#iconView {
+    background-color: #FFFFFF;
+}
+
+#iconView::item {
+    padding: 8px;
+    border-radius: 6px;
+}
+
+#iconView::item:selected {
+    background-color: rgba(0, 122, 255, 0.15);
+    color: #007AFF;
+}
+
+#iconView::item:hover:!selected {
+    background-color: rgba(0, 0, 0, 0.04);
+}
+
+/* ===== Path Bar ===== */
+#pathBar {
+    background-color: #F0F0F0;
+    border-top: 1px solid #D8D8D8;
+}
+
+#pathButton {
+    color: #007AFF;
+    font-size: 12px;
+    padding: 2px 4px;
+    border: none;
+    background: transparent;
+}
+
+#pathButton:hover {
+    text-decoration: underline;
+    background-color: rgba(0, 122, 255, 0.08);
+    border-radius: 3px;
+}
+
+#pathSeparator {
+    color: #AAAAAA;
+    font-size: 14px;
+}
+
+/* ===== Status Bar ===== */
+#ultraStatusBar {
+    background-color: #F0F0F0;
+    border-top: 1px solid #D8D8D8;
+    padding: 2px 8px;
+    font-size: 12px;
+    color: #666666;
+}
+
+/* ===== Scrollbars (macOS-style thin) ===== */
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 0;
+}
+
+QScrollBar::handle:vertical {
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 4px;
+    min-height: 30px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: rgba(0, 0, 0, 0.35);
+}
+
+QScrollBar::add-line:vertical,
+QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical,
+QScrollBar::sub-page:vertical {
+    border: none;
+    background: none;
+    height: 0;
+}
+
+QScrollBar:horizontal {
+    background: transparent;
+    height: 8px;
+    margin: 0;
+}
+
+QScrollBar::handle:horizontal {
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 4px;
+    min-width: 30px;
+}
+
+QScrollBar::handle:horizontal:hover {
+    background: rgba(0, 0, 0, 0.35);
+}
+
+QScrollBar::add-line:horizontal,
+QScrollBar::sub-line:horizontal,
+QScrollBar::add-page:horizontal,
+QScrollBar::sub-page:horizontal {
+    border: none;
+    background: none;
+    width: 0;
+}
+
+/* ===== Splitter ===== */
+QSplitter::handle {
+    background-color: #D0D0D0;
+    width: 1px;
+}
+
+QSplitter::handle:hover {
+    background-color: #007AFF;
+}
+
+/* ===== View Stack ===== */
+#viewStack {
+    background-color: #FFFFFF;
+}
+
+/* ===== Focus indicators ===== */
+QTreeView:focus, QListView:focus {
+    border: none;
+    outline: none;
+}

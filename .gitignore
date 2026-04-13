@@ -1,0 +1,83 @@
+# ─── Python ───────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+*.manifest
+*.spec
+MANIFEST
+
+# Virtual environments
+venv/
+.venv/
+env/
+.env/
+ENV/
+
+# ─── Build outputs ────────────────────────────────────
+/dist/
+/build/
+/out/
+/release/
+*.deb
+*.rpm
+*.AppImage
+*.snap
+*.tar.gz
+*.tar.xz
+*.zip
+*.dmg
+*.pkg
+*.msi
+*.exe
+
+# ─── IDE / Editors ────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+.classpath
+.settings/
+
+# ─── OS ───────────────────────────────────────────────
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+*.lnk
+
+# ─── Testing / Coverage ──────────────────────────────
+.coverage
+.pytest_cache/
+htmlcov/
+coverage.xml
+*.cover
+.tox/
+.nox/
+
+# ─── Secrets ─────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+
+# ─── Cache ───────────────────────────────────────────
+.cache/
+coverage/
+
+# ─── Project specific ────────────────────────────────
+/archive/
+/legacy/
+*.backup.*
+backup-*/
+*.tmp
+*.log
+
+# ─── PyInstaller ──────────────────────────────────────
+*.spec
+!ultrafinder.spec
