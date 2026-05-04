@@ -78,32 +78,72 @@ class TitleBar(QWidget):
         # 10px gap between action icons and window controls
         layout.addSpacing(10)
 
-        # --- CIRCULAR window controls (28px per spec) ---
-        self.min_btn = QPushButton("\u2500")  # horizontal line
-        self.min_btn.setObjectName("windowCtrlBtn")
+        # --- CIRCULAR window controls (28px, inline style to override platform theme) ---
+        ctrl_style = """
+            QPushButton {
+                background: rgba(255, 255, 255, 0.10);
+                border: 1px solid rgba(255, 255, 255, 0.10);
+                border-radius: 14px;
+                min-width: 28px; max-width: 28px;
+                min-height: 28px; max-height: 28px;
+                color: rgba(200, 200, 220, 0.8);
+                font-size: 12px;
+                font-weight: bold;
+                padding: 0px;
+            }
+            QPushButton:hover {
+                background: rgba(255, 255, 255, 0.20);
+                border-color: rgba(255, 255, 255, 0.18);
+                color: #f0f0f5;
+            }
+        """
+        close_style = """
+            QPushButton {
+                background: rgba(255, 255, 255, 0.10);
+                border: 1px solid rgba(255, 255, 255, 0.10);
+                border-radius: 14px;
+                min-width: 28px; max-width: 28px;
+                min-height: 28px; max-height: 28px;
+                color: rgba(200, 200, 220, 0.8);
+                font-size: 12px;
+                font-weight: bold;
+                padding: 0px;
+            }
+            QPushButton:hover {
+                background: #ff4466;
+                border-color: #ff4466;
+                color: #ffffff;
+            }
+        """
+
+        self.min_btn = QPushButton("\u2500")
         self.min_btn.setFixedSize(28, 28)
+        self.min_btn.setFlat(True)
         self.min_btn.setToolTip("Minimize")
         self.min_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.min_btn.setStyleSheet(ctrl_style)
         self.min_btn.clicked.connect(self._on_minimize)
         layout.addWidget(self.min_btn)
 
         layout.addSpacing(6)
 
-        self.max_btn = QPushButton("\u25a1")  # square
-        self.max_btn.setObjectName("windowCtrlBtn")
+        self.max_btn = QPushButton("\u25a1")
         self.max_btn.setFixedSize(28, 28)
+        self.max_btn.setFlat(True)
         self.max_btn.setToolTip("Maximize")
         self.max_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.max_btn.setStyleSheet(ctrl_style)
         self.max_btn.clicked.connect(self._on_maximize)
         layout.addWidget(self.max_btn)
 
         layout.addSpacing(6)
 
-        self.close_btn = QPushButton("\u2715")  # X
-        self.close_btn.setObjectName("windowCloseBtn")
+        self.close_btn = QPushButton("\u2715")
         self.close_btn.setFixedSize(28, 28)
+        self.close_btn.setFlat(True)
         self.close_btn.setToolTip("Close")
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.setStyleSheet(close_style)
         self.close_btn.clicked.connect(self._on_close)
         layout.addWidget(self.close_btn)
 

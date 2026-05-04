@@ -60,6 +60,7 @@ class FilePanel(QWidget):
 
     selection_changed = pyqtSignal()
     directory_changed = pyqtSignal()
+    preview_requested = pyqtSignal(str)  # spacebar Quick Look (list/icon modes)
     new_window_requested = pyqtSignal()
     dual_pane_requested = pyqtSignal(bool)
 
@@ -155,6 +156,7 @@ class FilePanel(QWidget):
         self.list.directory_changed.connect(self._on_directory_changed)
         self.list.selection_changed.connect(self.selection_changed.emit)
         self.list.file_open_requested.connect(self._open_file)
+        self.list.preview_requested.connect(self.preview_requested.emit)
         self.list.context_menu_requested.connect(self._show_context_menu)
         self.list.middle_click_open.connect(self._middle_click_new_tab)
 
@@ -162,6 +164,7 @@ class FilePanel(QWidget):
         self.icon.directory_changed.connect(self._on_directory_changed)
         self.icon.selection_changed.connect(self.selection_changed.emit)
         self.icon.file_open_requested.connect(self._open_file)
+        self.icon.preview_requested.connect(self.preview_requested.emit)
         self.icon.context_menu_requested.connect(self._show_context_menu)
         self.icon.middle_click_open.connect(self._middle_click_new_tab)
 

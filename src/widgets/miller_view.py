@@ -36,6 +36,7 @@ class MillerColumn(QTreeView):
     item_activated = pyqtSignal(str, int)  # path, column_index
     file_open_requested = pyqtSignal(str)  # file path to open
     selection_changed = pyqtSignal()
+    preview_requested = pyqtSignal(str)  # spacebar Quick Look
     context_menu_requested = pyqtSignal(str, object)  # path, QPoint
     middle_click_open = pyqtSignal(str)  # path to open in new tab
 
@@ -98,9 +99,16 @@ class MillerColumn(QTreeView):
         self.clicked.connect(self._on_clicked)
         self.doubleClicked.connect(self._on_double_clicked)
 
-        # Auto-width: wait for model to populate then size
+        # Auto-width: wait for model to populate then size.
+        # Use a parented QTimer so it is automatically cancelled if this
+        # column is destroyed before the 150 ms fires — prevents the segfault
+        # that occurs when deleteLater() queues destruction but a singleShot
+        # still holds a bare reference to the (now-dead) C++ object.
         self._fs_model.directoryLoaded.connect(self._auto_resize_width)
-        QTimer.singleShot(150, self._auto_resize_width)
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.timeout.connect(self._auto_resize_width)
+        self._resize_timer.start(150)
 
     def _auto_resize_width(self, _path: str = ""):
         """Auto-adjust column width to fit the longest filename. THE critical feature.
@@ -142,7 +150,7 @@ class MillerColumn(QTreeView):
         super().mousePressEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent):
-        """Enter opens selection, F2 renames."""
+        """Enter opens selection, Space toggles preview, F2 renames."""
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             indexes = self.selectedIndexes()
             if indexes:
@@ -152,6 +160,13 @@ class MillerColumn(QTreeView):
                     self.item_activated.emit(path, self.column_index)
                 elif os.path.isfile(path):
                     self.file_open_requested.emit(path)
+            return
+        elif event.key() == Qt.Key.Key_Space:
+            indexes = self.selectedIndexes()
+            if indexes:
+                source_idx = self._proxy.mapToSource(indexes[0])
+                path = self._fs_model.filePath(source_idx)
+                self.preview_requested.emit(path)
             return
         elif event.key() == Qt.Key.Key_F2:
             # Rename mode
@@ -282,6 +297,7 @@ class MillerView(QWidget):
         column.file_open_requested.connect(self.file_open_requested.emit)
         column.selection_changed.connect(self._update_preview)
         column.selection_changed.connect(self.selection_changed.emit)
+        column.preview_requested.connect(self._toggle_preview)
         column.context_menu_requested.connect(self.context_menu_requested.emit)
         column.middle_click_open.connect(self.middle_click_open.emit)
         column.set_show_hidden(self._show_hidden)
@@ -307,9 +323,22 @@ class MillerView(QWidget):
         if not os.path.isdir(path):
             return
 
-        # Remove columns to the right of the activated column
+        # Remove columns to the right of the activated column.
+        # Disconnect all signals BEFORE setParent(None)/deleteLater so that
+        # any pending QTimer callbacks or model signals cannot fire on the
+        # dead C++ object and segfault the process.
         while len(self._columns) > column_index + 1:
             col = self._columns.pop()
+            try:
+                col.item_activated.disconnect()
+                col.file_open_requested.disconnect()
+                col.selection_changed.disconnect()
+                col.preview_requested.disconnect()
+                col.context_menu_requested.disconnect()
+                col.middle_click_open.disconnect()
+                col._fs_model.directoryLoaded.disconnect(col._auto_resize_width)
+            except RuntimeError:
+                pass  # already disconnected / C++ object already gone
             col.setParent(None)
             col.deleteLater()
 
@@ -323,9 +352,20 @@ class MillerView(QWidget):
         if not os.path.isdir(path):
             return
 
-        # Clear all columns
+        # Clear all columns — disconnect signals first to prevent ghost callbacks
+        # from pending QTimer / model signals on deleteLater'd objects.
         while self._columns:
             col = self._columns.pop()
+            try:
+                col.item_activated.disconnect()
+                col.file_open_requested.disconnect()
+                col.selection_changed.disconnect()
+                col.preview_requested.disconnect()
+                col.context_menu_requested.disconnect()
+                col.middle_click_open.disconnect()
+                col._fs_model.directoryLoaded.disconnect(col._auto_resize_width)
+            except RuntimeError:
+                pass
             col.setParent(None)
             col.deleteLater()
 
@@ -373,6 +413,13 @@ class MillerView(QWidget):
             last_col = self._columns[-1]
             return last_col.model().rowCount(last_col.rootIndex())
         return 0
+
+    def _toggle_preview(self, path: str):
+        """Spacebar Quick Look — toggle preview panel visibility."""
+        if self._preview.isVisible():
+            self._preview.clear()
+        else:
+            self._preview.preview_path(path)
 
     def _update_preview(self):
         """Update the preview panel with the currently selected file/folder."""

@@ -643,8 +643,10 @@ class UltraFinderApp(QMainWindow):
         self.panel1.directory_changed.connect(self._sync_terminal_cwd)
         self.panel1.new_window_requested.connect(self._new_window)
         self.panel1.dual_pane_requested.connect(self._toggle_dual_pane)
+        self.panel1.preview_requested.connect(self._quick_look)
         self.panel2.selection_changed.connect(self._update_status)
         self.panel2.directory_changed.connect(self._update_status)
+        self.panel2.preview_requested.connect(self._quick_look)
 
     def _build_menus(self):
         """Build traditional File/Edit/View/Go menu bar."""
@@ -1081,6 +1083,45 @@ class UltraFinderApp(QMainWindow):
             selected_size=info.get("size", 0),
             current_path=info.get("path", ""),
         )
+
+    def _quick_look(self, path: str):
+        """Spacebar Quick Look popup for list/icon view modes."""
+        from widgets.preview_panel import PreviewPanel
+
+        if hasattr(self, "_ql_dialog") and self._ql_dialog and self._ql_dialog.isVisible():
+            self._ql_dialog.close()
+            self._ql_dialog = None
+            return
+
+        from PyQt6.QtWidgets import QDialog, QVBoxLayout
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(os.path.basename(path))
+        dlg.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        dlg.setFixedSize(420, 500)
+
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        preview = PreviewPanel()
+        preview.setMinimumWidth(400)
+        preview.setMaximumWidth(420)
+        preview.setVisible(True)
+        preview.preview_path(path)
+        layout.addWidget(preview)
+
+        dlg.setStyleSheet(f"""
+            QDialog {{ background: {self._current_theme().get("bg_card", "#141518")}; border: 1px solid rgba(255,255,255,0.1); border-radius: 14px; }}
+        """)
+
+        dlg.keyPressEvent = lambda e: dlg.close() if e.key() in (Qt.Key.Key_Space, Qt.Key.Key_Escape) else None
+        dlg.show()
+        self._ql_dialog = dlg
+
+    def _current_theme(self) -> dict:
+        from core.themes import get_theme
+        return get_theme(self._settings.appearance.theme)
 
     def _show_command_palette(self):
         commands = build_commands(self)

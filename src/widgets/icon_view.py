@@ -16,6 +16,7 @@ class IconView(QListView):
     directory_changed = pyqtSignal(str)
     selection_changed = pyqtSignal()
     file_open_requested = pyqtSignal(str)
+    preview_requested = pyqtSignal(str)  # spacebar Quick Look
     context_menu_requested = pyqtSignal(str, object)  # path, QPoint
     middle_click_open = pyqtSignal(str)  # path for new tab
 
@@ -81,7 +82,7 @@ class IconView(QListView):
         super().mousePressEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent):
-        """Enter opens selection, F2 renames."""
+        """Enter opens selection, Space previews, F2 renames."""
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             for path in self.get_selected_paths():
                 if os.path.isdir(path):
@@ -90,6 +91,11 @@ class IconView(QListView):
                 elif os.path.isfile(path):
                     self.file_open_requested.emit(path)
                     return
+            return
+        elif event.key() == Qt.Key.Key_Space:
+            paths = self.get_selected_paths()
+            if paths:
+                self.preview_requested.emit(paths[0])
             return
         elif event.key() == Qt.Key.Key_F2:
             indexes = self.selectedIndexes()

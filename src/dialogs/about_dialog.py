@@ -44,17 +44,26 @@ class AboutDialog(QDialog):
         close_row.addWidget(close_btn)
         modal_layout.addLayout(close_row)
 
-        # App icon
+        # App icon — use high-res icon from resources/icons/
         icon_label = QLabel()
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "icon-titlebar.png")
-        if os.path.exists(icon_path):
-            pixmap = QPixmap(icon_path).scaled(
-                64, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-            )
-            icon_label.setPixmap(pixmap)
-        icon_label.setFixedSize(64, 64)
-        icon_label.setStyleSheet("border-radius: 12px;")
+        # src/dialogs/ → src/ → project root
+        project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        icon_candidates = [
+            os.path.join(project_root, "resources", "icons", "ultrafinder-icon-128.png"),
+            os.path.join(project_root, "resources", "icons", "ultrafinder-icon-256.png"),
+            os.path.join(project_root, "resources", "icons", "ultrafinder-icon-64.png"),
+            os.path.join(project_root, "resources", "icons", "icon.png"),
+        ]
+        for icon_path in icon_candidates:
+            if os.path.exists(icon_path):
+                pixmap = QPixmap(icon_path).scaled(
+                    72, 72, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+                icon_label.setPixmap(pixmap)
+                break
+        icon_label.setFixedSize(72, 72)
+        icon_label.setStyleSheet("border-radius: 14px;")
         modal_layout.addWidget(icon_label, alignment=Qt.AlignmentFlag.AlignCenter)
 
         modal_layout.addSpacing(8)

@@ -506,38 +506,42 @@ QWidget {{
     color: {t["text_primary"]};
 }}
 
-/* Circular window control buttons (28px per design system spec) */
+/* Circular window control buttons — visible dark circles like VidBeast */
 #windowCtrlBtn {{
-    background: rgba(255, 255, 255, 0.06);
-    border: none;
+    background: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
     min-width: 28px;
     max-width: 28px;
     min-height: 28px;
     max-height: 28px;
-    color: {t["text_muted"]};
-    font-size: 13px;
+    color: {t["text_secondary"]};
+    font-size: 12px;
+    font-weight: bold;
 }}
 
 #windowCtrlBtn:hover {{
-    background: rgba(255, 255, 255, 0.12);
-    color: {t["text_primary"]};
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.15);
+    color: {t["text_bright"]};
 }}
 
 #windowCloseBtn {{
-    background: rgba(255, 255, 255, 0.06);
-    border: none;
+    background: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
     min-width: 28px;
     max-width: 28px;
     min-height: 28px;
     max-height: 28px;
-    color: {t["text_muted"]};
-    font-size: 13px;
+    color: {t["text_secondary"]};
+    font-size: 12px;
+    font-weight: bold;
 }}
 
 #windowCloseBtn:hover {{
     background: {t["danger"]};
+    border-color: {t["danger"]};
     color: #ffffff;
 }}
 
