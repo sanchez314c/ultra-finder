@@ -15,12 +15,10 @@ class GhostDelegate(QStyledItemDelegate):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._tag_cache: dict[str, str | None] = {}
-        self._cache_dir: str = ""
 
     def invalidate_tag_cache(self):
         """Clear cached tag lookups (call on directory change)."""
         self._tag_cache.clear()
-        self._cache_dir = ""
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
         clipboard = FileClipboard.instance()

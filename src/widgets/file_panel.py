@@ -63,7 +63,7 @@ class FilePanel(QWidget):
     new_window_requested = pyqtSignal()
     dual_pane_requested = pyqtSignal(bool)
 
-    def __init__(self, initial_path: str = None, parent=None):
+    def __init__(self, initial_path: str | None = None, parent=None):
         super().__init__(parent)
         self.setObjectName("filePanel")
         self.setAutoFillBackground(True)
@@ -108,6 +108,9 @@ class FilePanel(QWidget):
         self.toolbar.hidden_toggled.connect(lambda _: self.toggle_hidden_files())
         self.toolbar.new_window_clicked.connect(self.new_window_requested.emit)
         self.toolbar.dual_pane_toggled.connect(self.dual_pane_requested.emit)
+        # Wire toolbar search field to the quick filter
+        self.toolbar.search_text_changed.connect(self._apply_name_filter)
+        self.toolbar.search_clicked.connect(self._show_filter_bar)
         layout.addWidget(self.toolbar)
 
         # Quick Filter bar (hidden by default, toggle with Ctrl+F)
@@ -298,7 +301,7 @@ class FilePanel(QWidget):
         elif self._current_view_mode == "icon":
             self.icon.refresh()
 
-    def add_tab(self, path: str = None):
+    def add_tab(self, path: str | None = None):
         """Add a new tab."""
         path = path or os.path.expanduser("~")
         tab_data = TabData(path, self._current_view_mode)
@@ -318,7 +321,7 @@ class FilePanel(QWidget):
         btn.setFlat(True)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setToolTip("Close Tab")
-        btn.clicked.connect(lambda checked, b=btn: self._close_tab_by_button(b))
+        btn.clicked.connect(lambda _checked, b=btn: self._close_tab_by_button(b))
         self.tab_bar.setTabButton(index, QTabBar.ButtonPosition.RightSide, btn)
 
     def _close_tab_by_button(self, btn):
@@ -376,7 +379,6 @@ class FilePanel(QWidget):
             return
 
         tab = self._tabs_data[index]
-        prev_path = tab.path
 
         # Update history
         if tab.history_index < len(tab.history) - 1:

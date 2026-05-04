@@ -226,8 +226,11 @@ class Settings(QObject):
     def save(self):
         os.makedirs(SETTINGS_DIR, exist_ok=True)
         data = self._to_dict()
-        with open(SETTINGS_FILE, "w") as f:
-            json.dump(data, f, indent=2)
+        try:
+            with open(SETTINGS_FILE, "w") as f:
+                json.dump(data, f, indent=2)
+        except OSError:
+            pass
 
     def _to_dict(self) -> dict:
         return {
@@ -277,7 +280,7 @@ class Settings(QObject):
 
     # --- Apply + emit ---
 
-    def apply(self, old_data: dict = None):
+    def apply(self, old_data: dict | None = None):
         """Save and emit change signals. old_data is _to_dict() snapshot from before changes."""
         self.save()
 

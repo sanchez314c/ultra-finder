@@ -85,6 +85,6 @@ def restore_session(app) -> bool:
     # Hidden files
     if session.get("show_hidden", False):
         app._toggle_hidden(True)
-        app.hidden_action.setChecked(True)
+        app._hidden_action.setChecked(True)
 
     return True

@@ -53,17 +53,17 @@ check_dependencies() {
         echo -e "${GREEN}[OK]${NC} rsync $(rsync --version 2>&1 | head -1 | awk '{print $3}')"
     fi
 
-    # Check/create virtual environment
-    if [ ! -d "venv" ] && [ ! -d ".venv" ]; then
-        echo -e "${YELLOW}[SETUP]${NC} Creating virtual environment..."
-        python3 -m venv venv
-        source venv/bin/activate
-        echo -e "${YELLOW}[SETUP]${NC} Installing dependencies..."
-        pip install -r requirements.txt -q
+    # Check/create virtual environment (.venv preferred, legacy venv supported)
+    if [ -d ".venv" ]; then
+        source .venv/bin/activate
     elif [ -d "venv" ]; then
         source venv/bin/activate
-    elif [ -d ".venv" ]; then
+    else
+        echo -e "${YELLOW}[SETUP]${NC} Creating virtual environment..."
+        python3 -m venv .venv
         source .venv/bin/activate
+        echo -e "${YELLOW}[SETUP]${NC} Installing dependencies..."
+        pip install -r requirements.txt -q
     fi
 
     # Verify PyQt6 is installed

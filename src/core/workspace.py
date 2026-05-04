@@ -54,8 +54,11 @@ class WorkspaceManager:
         if not os.path.exists(filepath):
             return
 
-        with open(filepath, "r") as f:
-            workspace = json.load(f)
+        try:
+            with open(filepath, "r") as f:
+                workspace = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return
 
         panels = [app.panel1, app.panel2]
 
@@ -103,7 +106,11 @@ class WorkspaceManager:
     def list_workspaces(self) -> list[str]:
         """Return names of all saved workspaces."""
         names = []
-        for f in sorted(os.listdir(self.WORKSPACE_DIR)):
+        try:
+            entries = sorted(os.listdir(self.WORKSPACE_DIR))
+        except OSError:
+            return names
+        for f in entries:
             if f.endswith(".json"):
                 names.append(f[:-5])
         return names

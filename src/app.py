@@ -535,6 +535,8 @@ class UltraFinderApp(QMainWindow):
         self._settings.folders_on_top_changed.connect(self._apply_folders_on_top)
         self._settings.tab_display_changed.connect(self._apply_tab_display)
         self._settings.settings_changed.connect(self._apply_settings)
+        # show_hidden_changed fires when the preference is toggled via Settings dialog
+        self._settings.show_hidden_changed.connect(self._toggle_hidden)
 
         # Restore previous session
         restore_session(self)
@@ -971,11 +973,11 @@ class UltraFinderApp(QMainWindow):
         if tagged:
             # Show count in status bar
             count = len(tagged)
-            self.statusBar().showMessage(
+            self.status.showMessage(
                 f"Found {count} file{'s' if count != 1 else ''} tagged '{tag_name}' in {os.path.basename(current)}"
             )
         else:
-            self.statusBar().showMessage(f"No files tagged '{tag_name}' in {os.path.basename(current)}")
+            self.status.showMessage(f"No files tagged '{tag_name}' in {os.path.basename(current)}")
 
     def _toggle_dual_pane(self, checked: bool):
         self._dual_pane = checked
@@ -1068,7 +1070,7 @@ class UltraFinderApp(QMainWindow):
             self.panel2.refresh_view()
 
     def _on_copy_error(self, path: str, error: str):
-        self.status.showMessage(f"Error: {error}", 5000)
+        self.status.showMessage(f"Error copying {path}: {error}", 5000)
 
     def _update_status(self):
         panel = self._active_panel()
@@ -1083,6 +1085,7 @@ class UltraFinderApp(QMainWindow):
     def _show_command_palette(self):
         commands = build_commands(self)
         palette = CommandPalette(commands, parent=self)
+        palette.command_executed.connect(lambda name: self.status.showMessage(f"Command: {name}", 2000))
         palette.exec()
 
     def _save_workspace(self):

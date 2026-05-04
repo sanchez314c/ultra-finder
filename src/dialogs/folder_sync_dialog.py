@@ -483,6 +483,16 @@ class FolderSyncDialog(QDialog):
         self._progress_label.setText(f"Sync complete — {count} file(s) synchronized.")
         QMessageBox.information(self, "Sync Complete", f"{count} file(s) synchronized.")
 
+    def closeEvent(self, event):
+        """Cancel any running workers before closing."""
+        if hasattr(self, "_worker") and self._worker and self._worker.isRunning():
+            self._worker.quit()
+            self._worker.wait(2000)
+        if hasattr(self, "_sync_worker") and self._sync_worker and self._sync_worker.isRunning():
+            self._sync_worker.quit()
+            self._sync_worker.wait(2000)
+        super().closeEvent(event)
+
     @staticmethod
     def _fmt_size(size: int) -> str:
         if size < 1024:
