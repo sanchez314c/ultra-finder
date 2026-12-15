@@ -130,7 +130,7 @@ Dialogs (all modal):
 
 | # | Location | Dead Code | Fix Applied |
 |---|----------|-----------|-------------|
-| 9 | `src/widgets/status_bar.py` | Entire file — `UltraStatusBar(QStatusBar)` never imported, never instantiated anywhere. App uses `NeoStatusBar` (defined inline in `app.py`). | Moved to `/home/user/RAID/AI-Pre-Trash/ultra-finder/20260503_204042/`, file deleted |
+| 9 | `src/widgets/status_bar.py` | Entire file — `UltraStatusBar(QStatusBar)` never imported, never instantiated anywhere. App uses `NeoStatusBar` (defined inline in `app.py`). | Moved to local archive outside the repo, file deleted |
 | 10 | `src/widgets/ghost_delegate.py` | `_cache_dir: str = ""` instance attribute — set in `__init__` and reset in `invalidate_tag_cache()`, but never read or used for any logic | Removed from `__init__` and `invalidate_tag_cache()` |
 
 ### ORPHANED CODE — DOCUMENTED, KEPT (low impact)
@@ -193,7 +193,7 @@ These settings are correctly persisted via `SettingsDialog._save_to_settings()` 
 
 **Total fixes applied: 11**  
 **Files modified: 7**  
-**Files deleted: 1** (`src/widgets/status_bar.py`, backed up to AI-Pre-Trash)  
+**Files deleted: 1** (`src/widgets/status_bar.py`, backed up to a local archive outside the repo) 
 **Syntax errors after all edits: 0** (all 37 files parse clean)
 
 ---

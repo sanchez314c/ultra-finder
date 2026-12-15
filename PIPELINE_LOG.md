@@ -1,7 +1,7 @@
 # REPO PIPELINE LOG — ultra-finder
 **Started**: 2026-04-11T00:00:00Z
-**Target**: /home/user/RAID/Development/Projects/portfolio/00-QUEUE/Batch02/ultra-finder
-**Supervising agent**: Master Control (verification pending)
+**Target**: ultra-finder (dual-pane PyQt6 file manager)
+**Supervised by**: Jason Paul Michaels
 
 ## Step 1: /repoprdgen — DONE
 **Timestamp**: 2026-04-11T00:00:00Z
@@ -75,7 +75,7 @@
 - Connected show_hidden_changed and command_executed signals
 - Added error handling to workspace.py load/list and settings.py save
 - Added closeEvent to FolderSyncDialog for worker cleanup
-- Removed dead status_bar.py (backed up to AI-Pre-Trash)
+- Removed dead status_bar.py (backed up to a local archive outside the repo)
 - Removed dead ghost_delegate._cache_dir attribute
 - Fixed type annotations (dict|None, str|None) and unused vars
 **Concerns (not blocking)**:

@@ -7,8 +7,7 @@
 - [LICENSE](../LICENSE) - MIT License
 - [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) - Contributor Covenant
 - [SECURITY.md](../SECURITY.md) - Security policy
-- [CLAUDE.md](../CLAUDE.md) - AI assistant context
-- [AGENTS.md](../AGENTS.md) - AI agent interaction guide
+- [AGENTS.md](../AGENTS.md) - AI assistant context
 - [VERSION_MAP.md](../VERSION_MAP.md) - Version tracking
 
 ## Documentation

@@ -10,7 +10,7 @@ readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
 authors = [
-    {name = "J. Michaels"}
+    {name = "Jason Paul Michaels", email = "jason@jasonpaulmichaels.co"}
 ]
 keywords = ["file-manager", "linux", "pyqt6", "dual-pane", "miller-columns"]
 classifiers = [
