@@ -140,7 +140,9 @@ def _deep_copy_dict(d: dict) -> dict:
     return json.loads(json.dumps(d))
 
 
-SETTINGS_DIR = os.path.expanduser("~/.config/ultrafinder")
+# Config location. ULTRAFINDER_CONFIG_DIR overrides (used by tests to run
+# with fully isolated settings; must be set before first import).
+SETTINGS_DIR = os.environ.get("ULTRAFINDER_CONFIG_DIR") or os.path.expanduser("~/.config/ultrafinder")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 
 

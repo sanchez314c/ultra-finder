@@ -85,6 +85,9 @@ class ChecksumDialog(QDialog):
         self._paths = sorted(file_paths)
         self._worker: HashWorker | None = None
         self._results: dict[str, str] = {}  # path -> hex digest
+        # Cancel the worker on every close path — accept()/reject() bypass
+        # closeEvent, so hook the finished signal too.
+        self.finished.connect(self._stop_worker)
         self._setup_ui()
 
     def _setup_ui(self):
@@ -267,8 +270,14 @@ class ChecksumDialog(QDialog):
         else:
             self._verify_label.setText("<span style='color:#ef4444'>✗ No match found</span>")
 
-    def closeEvent(self, event):
-        if self._worker and self._worker.isRunning():
+    def _stop_worker(self):
+        """Cancel the hash worker and wait, bounded so closing never hangs."""
+        if self._worker is not None and self._worker.isRunning():
             self._worker.cancel()
-            self._worker.wait()
+            if not self._worker.wait(2000):
+                self._worker.terminate()
+                self._worker.wait(2000)
+
+    def closeEvent(self, event):
+        self._stop_worker()
         super().closeEvent(event)

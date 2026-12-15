@@ -364,7 +364,6 @@ def build_palette(theme: str) -> QPalette | None:
     bg_card = QColor(tokens["bg_card"])
     bg_tertiary = QColor(tokens["bg_tertiary"])
     text_primary = QColor(tokens["text_primary"])
-    text_secondary = QColor(tokens["text_secondary"])
     text_muted = QColor(tokens["text_muted"])
     text_dim = QColor(tokens["text_dim"])
     text_bright = QColor(tokens["text_bright"])
@@ -446,8 +445,6 @@ def generate_qss(theme: str) -> str:
     void_rgb = f"{vc.red()}, {vc.green()}, {vc.blue()}"
 
     # Optional extended tokens — fall back gracefully for themes that don't define them
-    accent_glow = t.get("accent_glow", f"rgba({ar}, 0.15)")
-    accent_glow_strong = t.get("accent_glow_strong", f"rgba({ar}, 0.30)")
     accent_subtle = t.get("accent_subtle", f"rgba({ar}, 0.07)")
 
     return f"""/* UltraFinder — {t["name"]} Theme

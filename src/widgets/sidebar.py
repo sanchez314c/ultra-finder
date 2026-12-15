@@ -15,6 +15,7 @@ from PyQt6.QtGui import QBrush, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QInputDialog,
     QMenu,
+    QMessageBox,
     QStyle,
     QStyleOption,
     QTreeWidget,
@@ -23,12 +24,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.portal_dialogs import get_existing_directory
 from core.settings import Settings
 
 # Role constants for item data
 ROLE_PATH = Qt.ItemDataRole.UserRole
-ROLE_TYPE = Qt.ItemDataRole.UserRole + 1  # "default", "custom", "section", "tag", "network", "group", "group_item"
+ROLE_TYPE = Qt.ItemDataRole.UserRole + 1  # "default", "custom", "section", "tag", "network", "group", "group_item", "trash"
 ROLE_GROUP = Qt.ItemDataRole.UserRole + 2  # Group name for group items
+
+# XDG trash location shown as the Trash quick-access entry
+TRASH_FILES_DIR = os.path.expanduser("~/.local/share/Trash/files")
 
 
 class _DropTreeWidget(QTreeWidget):
@@ -122,6 +127,7 @@ class Sidebar(QWidget):
         self._add_item("Music", os.path.join(home, "Music"), "folder-music", item_type="default")
         self._add_item("Pictures", os.path.join(home, "Pictures"), "folder-pictures", item_type="default")
         self._add_item("Videos", os.path.join(home, "Videos"), "folder-videos", item_type="default")
+        self._add_item("Trash", TRASH_FILES_DIR, "user-trash", item_type="trash")
 
         # Custom favorites from settings
         settings = Settings.instance()
@@ -225,9 +231,8 @@ class Sidebar(QWidget):
         # 3. Try GIO VolumeMonitor for display names (optional — PyGObject)
         gio_mounts = self._get_gio_network_mounts()
         if gio_mounts:
-            # Merge: prefer GIO display names over parsed names
-            gio_paths = {m[1] for m in gio_mounts}
-            # Add GIO mounts that aren't already listed
+            # Merge: prefer GIO display names over parsed names; add GIO
+            # mounts that aren't already listed.
             for label, path in gio_mounts:
                 if not any(m[1] == path for m in network_mounts):
                     network_mounts.append((label, path))
@@ -363,6 +368,13 @@ class Sidebar(QWidget):
             tag_name = path.split(":", 1)[1]
             self.tag_filter_requested.emit(tag_name)
         else:
+            if item.data(0, ROLE_TYPE) == "trash":
+                # Create the XDG trash files directory on demand, then navigate.
+                try:
+                    os.makedirs(path, exist_ok=True)
+                except OSError as e:
+                    QMessageBox.warning(self, "Error", f"Could not create Trash folder: {e}")
+                    return
             self.location_clicked.emit(path)
 
     # ── Context menu (right-click) ──
@@ -486,10 +498,8 @@ class Sidebar(QWidget):
         self._populate()
 
     def _add_to_group_dialog(self, group_item: QTreeWidgetItem):
-        """Add a folder to a group via path dialog."""
-        from PyQt6.QtWidgets import QFileDialog
-
-        path = QFileDialog.getExistingDirectory(self, "Add Folder to Group")
+        """Add a folder to a group via the portal folder picker."""
+        path = get_existing_directory(self, "Add Folder to Group")
         if path:
             label = os.path.basename(path) or path
             group_name = group_item.data(0, ROLE_GROUP)

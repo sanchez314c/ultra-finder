@@ -73,6 +73,10 @@ class FilePanel(QWidget):
         self._closed_tabs: list[TabData] = []  # For reopen closed tab
         self._current_view_mode = "miller"
         self._show_hidden = False
+        # Delayed auto-select (go-back/go-up) — parent-owned timer so it is
+        # destroyed with the panel and cannot fire into deleted child views.
+        self._auto_select_timer: QTimer | None = None
+        self._pending_select_name = ""
 
         self._setup_ui()
         self.add_tab(self._initial_path)
@@ -491,15 +495,23 @@ class FilePanel(QWidget):
 
     def _auto_select_item(self, name: str):
         """Auto-select an item by name in the current view (used on go-back/go-up)."""
+        # Parent-owned single-shot instead of QTimer.singleShot(): the timer
+        # dies with the panel, so it can never fire into deleted views if
+        # the panel closes within the 200ms window.
+        self._pending_select_name = name
+        if self._auto_select_timer is None:
+            self._auto_select_timer = QTimer(self)
+            self._auto_select_timer.setSingleShot(True)
+            self._auto_select_timer.timeout.connect(self._do_auto_select)
+        self._auto_select_timer.start(200)
 
-        def _do_select():
-            if self._current_view_mode == "list":
-                self._select_by_name_in_tree(self.list, name)
-            elif self._current_view_mode == "icon":
-                self._select_by_name_in_list(self.icon, name)
-            # Miller handles this differently — the column chain rebuilds
-
-        QTimer.singleShot(200, _do_select)
+    def _do_auto_select(self):
+        name = self._pending_select_name
+        if self._current_view_mode == "list":
+            self._select_by_name_in_tree(self.list, name)
+        elif self._current_view_mode == "icon":
+            self._select_by_name_in_list(self.icon, name)
+        # Miller handles this differently — the column chain rebuilds
 
     def _select_by_name_in_tree(self, view, name: str):
         """Select an item by display name in a QTreeView."""

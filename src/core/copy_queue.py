@@ -92,6 +92,13 @@ class CopyWorker(QThread):
                 pass
 
     def stop(self):
+        """Clean shutdown: cancel the current op, kill its subprocess, wait.
+
+        Bounded to 2s so closing the app mid-copy never hangs the GUI; if
+        the worker is somehow still running after that (uninterruptible
+        shutil chunk), hard-terminate the thread so the QThread object is
+        never destroyed while its thread is alive — that aborts Qt.
+        """
         self._running = False
         self._cancel_current = True
         if self._current_process:
@@ -99,7 +106,9 @@ class CopyWorker(QThread):
                 self._current_process.terminate()
             except OSError:
                 pass
-        self.wait()
+        if not self.wait(2000):
+            self.terminate()
+            self.wait(2000)
 
     def run(self):
         while self._running:
@@ -165,8 +174,9 @@ class CopyWorker(QThread):
         else:
             self._shutil_copy(src, dest, op)
 
-        # Delete source after successful copy
-        if os.path.exists(dest):
+        # Delete source only after an uncancelled copy — a cancelled copy
+        # may be partial, and deleting the source would lose data.
+        if not self._cancel_current and os.path.exists(dest):
             if os.path.isdir(src):
                 shutil.rmtree(src)
             else:
@@ -225,6 +235,8 @@ class CopyWorker(QThread):
         for line in self._current_process.stdout:
             if self._cancel_current:
                 self._current_process.terminate()
+                self._current_process.wait()
+                self._current_process = None
                 return
 
             line = line.strip()
@@ -244,16 +256,34 @@ class CopyWorker(QThread):
         op.transferred_bytes += src_size
 
     def _shutil_copy(self, src: str, dest: str, op: FileOperation):
-        """Fallback copy using shutil."""
+        """Fallback copy using shutil, checking cancellation between chunks
+        so stop()/cancel_current() take effect promptly on large files."""
         basename = os.path.basename(src)
         if os.path.isdir(src):
             shutil.copytree(src, dest)
         else:
-            shutil.copy2(src, dest)
+            self._copy_file_cancellable(src, dest)
 
         src_size = self._get_size(src)
         op.transferred_bytes += src_size
         self.progress.emit(op.transferred_bytes, op.total_bytes, basename)
+
+    def _copy_file_cancellable(self, src: str, dest: str):
+        """Copy a single file in 1MB chunks; on cancel, stop in place.
+
+        The partial destination is left behind, mirroring rsync --partial
+        (resume support). Cancel state is checked every chunk, so a
+        shutdown wait(2000) never stalls on a multi-GB file.
+        """
+        chunk_size = 1 << 20
+        with open(src, "rb") as fsrc, open(dest, "wb") as fdst:
+            while True:
+                if self._cancel_current:
+                    return
+                chunk = fsrc.read(chunk_size)
+                if not chunk:
+                    break
+                fdst.write(chunk)
 
     @staticmethod
     def _get_size(path: str) -> int:

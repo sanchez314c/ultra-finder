@@ -1,5 +1,130 @@
 # UltraFinder Changelog
 
+## v1.0.0 — Power Tools Wave 2 + Audit Hardening (2026-12-15)
+
+### Added
+- **Recursive search** (`core/search_engine.py`, `dialogs/search_dialog.py`):
+  filename and content search (plain + regex, case toggle) over a root
+  directory on a cancellable QThread, with per-line content matches.
+  Ctrl+Shift+F opens the dialog.
+- **Trash + undo/redo** (`core/trash_undo.py`): XDG-trash delete with restore,
+  plus an operation stack — Ctrl+Z / Ctrl+Shift+Z undo/redo deletes; renames
+  record into the stack from the context menu.
+- **Archive extract/create** (`core/archive_ops.py`): list/extract/create for
+  zip and the tar family with strict path-traversal protection (absolute
+  paths, `..` components, drive letters, escaping symlinks and devices
+  rejected). Context menu gains Extract Here / Extract To… / Compress to
+  .zip / .tar.gz.
+- **Git branch badge** (`core/git_status.py`): cached porcelain status per
+  repo root, fetched on a daemon thread and marshalled back through a queued
+  signal so a slow or wedged repo never freezes navigation (2s subprocess cap
+  kept).
+- **Folder sizes** (`core/dir_size.py`): bounded background recursive sizes
+  with live updates in list, icon and Miller views.
+- **Archive preview gating** (`widgets/preview_panel.py`): inline listing
+  only for fast formats under 64 MB — .7z and .tar.zst/.tzst or huge archives
+  fall back to the file icon instead of freezing the UI thread.
+- Tests: search, trash, archive, git and dir-size suites, portal owner
+  parking, wedged-worker keep-alive regression — 149 tests total.
+
+### Fixed
+- **Search dialog**: a wedged worker thread is parked on a module keep-alive
+  list (a garbage-collected running QThread aborts the process); the browse
+  button goes through the desktop portal like every other picker.
+- **Portal pickers**: the owner window is disabled while the nested event
+  loop waits, so pickers cannot be stacked and teardown is guarded against a
+  destroyed owner.
+- **Undo/redo**: RuntimeError propagation from a failed re-trash now surfaces
+  as a status message instead of crashing the slot.
+
+## v1.0.0 — Window Fix Review Round (2026-12-13, post-review)
+
+### Fixed
+- **Launcher destructiveness removed** (`run-source-linux.sh`): the previous
+  fix `rm -rf`'d broken environments. The launcher now DELETES NOTHING: an
+  unusable `.venv`/`venv` is left in place, a separate `.venv-fresh` is created
+  and used instead, and the chosen interpreter is invoked by explicit path
+  (no shell activation that a stale venv could shadow). Health check verifies
+  `PyQt6.QtWidgets` AND `PIL` import, not just interpreter existence.
+- **Minimize/maximize on Omarchy** (`core/hyprland_window.py`): Qt's
+  showMinimized/showMaximized are suppressed on this desktop, so in compositor
+  mode the title bar routes through the desktop's own controls, targeted by
+  PID+class from `hyprctl clients -j` (never by focus): minimize via
+  `omarchy-hyprland-window-minimize <address>` → Lua `hl.dsp.window.move`
+  special:minimized → classic `movetoworkspacesilent`; maximize/restore via
+  Lua `hl.dsp.window.fullscreen({mode="maximized", action="toggle"})` →
+  focus + `fullscreen 1`. Qt calls remain the fallback off-Hyprland.
+- **Portal cancellation** (`core/portal_dialogs.py`): a user cancel (Response
+  code 1 → `[]`) now returns "" WITHOUT falling back — previously it opened a
+  second (Qt) dialog after cancel. Only an unreachable/timed-out portal falls
+  back. Also fixes `baseService` attribute-vs-method handling.
+
+### Added
+- **Durable regression suite** (`tests/test_window_fix.py`, stdlib
+  `unittest` only — 38 tests): launcher contract (no destructive rm, no
+  stale activation, explicit interpreter, PyQt6.QtWidgets+PIL checks),
+  desktop detection, Hyprland controls with fake exec (PID+class targeting,
+  Omarchy script, Lua + classic fallback chains), portal request signatures
+  (OpenFile/SaveFile options, filters `(sa(us))`, handle_token) and
+  cancellation-vs-fallback contract, config isolation via subprocess,
+  offscreen window behavior (chrome modes, drop semantics without file
+  operations, real QTest key events for Ctrl+=/Ctrl++/Ctrl+-/Ctrl+0 single
+  step + reset, unique shortcut-sequence audit, manual resize fallback,
+  Hyprland routing).
+
+### Verified
+- `python -m unittest discover -s tests` → 38/38 OK (offscreen, isolated config).
+- Launcher end-to-end in a sandbox: dead-symlink `.venv` staged → left
+  untouched, `.venv-fresh` created, stub app launched via explicit
+  interpreter, exit 0.
+
+## v1.0.0 — Omarchy Native Wayland Window Fix (2026-12-13)
+
+### Fixed
+- **Source launcher** (`run-source-linux.sh`): venv health check — a `.venv`
+  built by a since-removed interpreter (e.g. uninstalled conda python) left
+  dead `bin/python3` symlinks and the old script launched straight into
+  failure. The launcher now verifies the venv python runs AND PyQt6 imports,
+  rebuilds the venv automatically when broken, and fails with a clear message
+  when `python3 -m venv` is unavailable. rsync hint now names pacman (Arch)
+  alongside apt.
+- **Native Wayland**: frameless drag now requests compositor-driven movement
+  via `QWindow.startSystemMove` (xdg_toplevel.move); edge resize requests
+  native interactive resize via `QWindow.startSystemResize` (xdg_toplevel.resize).
+  Manual offset/geometry math kept only as fallback for platforms that decline.
+- **Unique app id**: `QApplication.setDesktopFileName("ultrafinder")` — Wayland
+  app_id + X11 WM_CLASS become `ultrafinder`, matchable by Hyprland window rules.
+- **Desktop-detected chrome** (`core/desktop.py`): on Hyprland
+  (`HYPRLAND_INSTANCE_SIGNATURE` / `XDG_CURRENT_DESKTOP`) the window IS the
+  panel — zero transparent margin, painted shadow disabled, corner mask
+  disabled (compositor rounds at radius 20). Everywhere else the 18px
+  transparent margin + app-painted soft shadow remain.
+- **Resize grabs**: app-chrome mode grab zones now straddle the visible panel
+  edge (18px + 6px) instead of the invisible shadow margin; compositor mode
+  grabs sit on the window edge. Correct cursors per edge/corner unchanged.
+- **Default window size**: 1600x900 (16:9, matches monitors); min 1000x650 kept.
+
+### Added
+- **Window-level drag & drop**: dropping a folder from Folio/Nautilus onto the
+  window navigates the active panel to it; dropping a file navigates to its
+  parent and selects it. Drops always propose CopyAction and never perform any
+  copy/move — file operations stay explicit (clipboard paste, Drop Stack
+  Copy To/Move To buttons, Folder Sync). Non-URL drops are ignored.
+- **Portal file dialogs** (`core/portal_dialogs.py`): all pickers (Drop Stack
+  Copy To/Move To, Folder Sync browse, Settings import/export) go through
+  org.freedesktop.portal.FileChooser (Folio on Omarchy) with automatic
+  QFileDialog fallback when no portal is reachable (headless/offscreen).
+- **Isolated config** (`ULTRAFINDER_CONFIG_DIR` env): settings, session and
+  workspaces honor the override, enabling fully isolated test runs.
+
+### Tests
+- 47/47 offscreen probe checks pass (QT_QPA_PLATFORM=offscreen, isolated
+  config dir): desktop detection, chrome modes, app id, window controls,
+  zoom, resize/drag mechanisms, external drop semantics (no copy/move side
+  effects), portal routing, config isolation.
+- Launcher end-to-end: broken venv staged → auto-rebuilt → app boot verified
+  offscreen (isolated HOME/config), clean SIGTERM shutdown.
+
 ## v1.0.0 — Documentation Standardization (2026-04-11)
 
 ### Documentation

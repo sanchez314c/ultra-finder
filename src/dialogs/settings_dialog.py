@@ -11,7 +11,6 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -641,7 +640,9 @@ class SettingsDialog(QDialog):
     # ===========================
 
     def _export_settings(self):
-        filepath, _ = QFileDialog.getSaveFileName(
+        from core.portal_dialogs import get_save_file_name
+
+        filepath = get_save_file_name(
             self, "Export Settings", os.path.expanduser("~/ultrafinder-settings.json"), "JSON Files (*.json)"
         )
         if filepath:
@@ -653,9 +654,9 @@ class SettingsDialog(QDialog):
                 QMessageBox.warning(self, "Error", f"Export failed: {e}")
 
     def _import_settings(self):
-        filepath, _ = QFileDialog.getOpenFileName(
-            self, "Import Settings", os.path.expanduser("~"), "JSON Files (*.json)"
-        )
+        from core.portal_dialogs import get_open_file_name
+
+        filepath = get_open_file_name(self, "Import Settings", os.path.expanduser("~"), "JSON Files (*.json)")
         if filepath:
             try:
                 self._settings.import_from_file(filepath)

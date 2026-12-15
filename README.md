@@ -1,6 +1,6 @@
 # UltraFinder
 
-![Version](https://img.shields.io/badge/version-0.8.0-teal)
+![Version](https://img.shields.io/badge/version-1.0.0-teal)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Python](https://img.shields.io/badge/python-3.10+-blue)
 ![PyQt6](https://img.shields.io/badge/PyQt6-6.6+-purple)
@@ -8,7 +8,7 @@
 
 **Ultimate File Manager for Linux** — A high-fidelity Neo-Noir Glass Monitor file manager with Miller columns, dual pane, 9 color themes, rsync-powered file operations, folder comparison, batch rename, embedded terminal, and an 8-layer glass composite visual engine.
 
-![UltraFinder Screenshot](resources/screenshots/ultrafinder-v0.7.0-glass.png)
+![UltraFinder Screenshot](resources/screenshots/ultrafinder-v1.0.0-glass.png)
 
 ## Features
 
@@ -28,6 +28,10 @@
 - **Color File Tagging** — 7-color xattr-based file tagging with visual dots in all views
 
 ### Power Tools
+- **Recursive Search** — Filename and content search over any root directory (Ctrl+Shift+F). Plain or regex patterns, case toggle, per-line content matches, cancellable background worker.
+- **Archive Extract & Compress** — Extract Here / Extract To for zip and the tar family (.tar, .gz, .bz2, .xz, .zst); compress to .zip or .tar.gz from the context menu. Every member is validated against path traversal before anything is extracted.
+- **Trash with Undo/Redo** — Deletes go to the XDG Trash with restore support; Ctrl+Z / Ctrl+Shift+Z undo and redo deletes and renames.
+- **Git Branch Badge** — The status bar shows the branch of the folder you are in, fetched on a background thread so large repos never stall navigation.
 - **Folder Compare & Sync** — Compare two directories with threaded scanning. Color-coded results (identical/modified/left-only/right-only). Sync with direction control (L→R, R→L, bidirectional newer-wins) and orphan deletion. Pre-populates paths from dual pane.
 - **Batch Rename** — Multi-file rename with 5 modes: Find & Replace (plain text + regex), Case Conversion (upper/lower/title/sentence), Numbering (prefix + digits + suffix), Prefix/Suffix addition, Extension change. Live preview tree with collision detection.
 - **Checksum Calculator** — Compute MD5, SHA-1, SHA-256, or SHA-512 hashes for selected files. Threaded computation with progress bar. Copy all checksums to clipboard. Verify mode: paste an expected hash to highlight matching files.
@@ -110,12 +114,20 @@ ultrafinder/
 │   ├── app.py                       # Main window, glass engine, shadow frame
 │   ├── icon-titlebar.png            # Titlebar icon
 │   ├── core/
+│   │   ├── archive_ops.py           # Archive list/extract/create (traversal-safe)
 │   │   ├── clipboard.py             # File cut/copy/paste singleton
 │   │   ├── copy_queue.py            # rsync-powered sequential copy/move queue
+│   │   ├── desktop.py               # Compositor vs app chrome detection
+│   │   ├── dir_size.py              # Background recursive folder sizes
 │   │   ├── file_tags.py             # xattr-based color tagging
+│   │   ├── git_status.py            # Cached git branch/status queries
+│   │   ├── hyprland_window.py       # Hyprland min/max routing (Omarchy)
+│   │   ├── portal_dialogs.py        # XDG portal file pickers + fallback
+│   │   ├── search_engine.py         # Filename/content search worker
 │   │   ├── session.py               # Auto-save/restore session
 │   │   ├── settings.py              # JSON settings singleton + signals
 │   │   ├── themes.py                # 9-theme token registry + QSS generator
+│   │   ├── trash_undo.py            # XDG trash + undo/redo stack
 │   │   └── workspace.py             # Named workspace snapshots
 │   ├── dialogs/
 │   │   ├── about_dialog.py          # Glass modal about
@@ -123,6 +135,7 @@ ultrafinder/
 │   │   ├── checksum_dialog.py       # Hash calculator with verify mode
 │   │   ├── disk_usage_dialog.py     # Directory size analyzer
 │   │   ├── folder_sync_dialog.py    # Folder compare & sync tool
+│   │   ├── search_dialog.py         # Recursive file & content search
 │   │   └── settings_dialog.py       # 6-tab preferences
 │   └── widgets/
 │       ├── command_palette.py        # Fuzzy command launcher
@@ -153,7 +166,7 @@ ultrafinder/
 ├── requirements.txt                  # Python dependencies
 ├── ultrafinder.spec                  # PyInstaller build spec
 ├── run-source-linux.sh               # Dev launcher
-├── changelog.md                      # Full version history
+├── changelog.md                      # Full version history (CHANGELOG.md)
 ├── LICENSE                           # MIT
 └── README.md
 ```
@@ -198,6 +211,9 @@ ultrafinder/
 | Action | Default |
 |--------|---------|
 | Cut | Ctrl+X |
+| Undo Delete/Rename | Ctrl+Z |
+| Redo | Ctrl+Shift+Z |
+| Search Files & Content | Ctrl+Shift+F |
 | Copy | Ctrl+C |
 | Paste | Ctrl+V |
 | Rename | F2 |

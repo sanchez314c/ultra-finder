@@ -1,4 +1,13 @@
-"""Preview panel — Quick Look-style file preview for Miller columns."""
+"""Preview panel — Quick Look-style file preview for Miller columns.
+
+Upgrades:
+    - Folders show the real recursive size via core.dir_size's DirSizeManager,
+      updating live when size_ready fires for the previewed path.
+    - Archives (.zip, .tar.gz, .tgz, .tar.bz2, .tar.xz, .tar.zst, .7z) get an
+      inline contents preview (entry count + first entries) via
+      core.archive_ops.list_archive.
+    - Images get Pillow dimensions + basic EXIF (camera / date) metadata rows.
+"""
 
 import mimetypes
 import os
@@ -18,6 +27,26 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+#: Archive suffixes that get an inline contents preview (longest first).
+ARCHIVE_SUFFIXES = (
+    ".tar.bz2", ".tar.gz", ".tar.xz", ".tar.zst", ".7z",
+    ".tbz2", ".tgz", ".txz", ".tzst", ".zip", ".tar",
+)
+
+#: How many archive entries to list inline before truncating.
+ARCHIVE_PREVIEW_LIMIT = 50
+
+#: Archives above this size, or in slow formats (.7z shells a CLI,
+#: .tar.zst/.tzst decompress to a temp file), fall back to the file icon
+#: instead of an inline listing so previewing never freezes the UI thread.
+ARCHIVE_INLINE_MAX_BYTES = 64 * 1024 * 1024
+_ARCHIVE_SLOW_SUFFIXES = (".7z", ".tar.zst", ".tzst")
+
+# Pillow baseline-IFD EXIF tags used for the metadata section.
+_EXIF_TAG_MAKE = 271
+_EXIF_TAG_MODEL = 272
+_EXIF_TAG_DATETIME = 306
+
 
 class PreviewPanel(QWidget):
     """Rightmost panel in Miller view showing file preview and metadata."""
@@ -31,6 +60,8 @@ class PreviewPanel(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self._current_image_path = None  # Track for re-render on slider change
         self._thumb_max_size = 280  # Default, overridden by settings
+        self._size_row = None  # QLabel showing the previewed folder's size
+        self._size_path = None  # Path the size row belongs to (stale-signal guard)
         self._setup_ui()
         self._load_thumb_size()
         self.clear()
@@ -136,6 +167,7 @@ class PreviewPanel(QWidget):
 
     def preview_path(self, path: str):
         """Update the preview to show info about the given path."""
+        self._disconnect_dir_size()
         self._clear_info()
 
         if not os.path.exists(path):
@@ -143,14 +175,12 @@ class PreviewPanel(QWidget):
             return
 
         self.setVisible(True)  # Show panel when previewing content
+        self._current_image_path = None  # Only image previews re-render on slider change
 
         name = os.path.basename(path)
         self.name_label.setText(name)
 
-        is_dir = os.path.isdir(path)
-
-        # Thumbnail
-        if is_dir:
+        if os.path.isdir(path):
             self._show_folder_icon()
             self._add_info("Type", "Folder")
             try:
@@ -161,17 +191,25 @@ class PreviewPanel(QWidget):
                     self._add_info("Hidden", f"{len(items) - len(visible)} hidden items")
             except PermissionError:
                 self._add_info("Contents", "Permission denied")
+            self._start_folder_size(path)
         else:
-            # Try to show image thumbnail
+            # Thumbnail / inline preview
             mime, _ = mimetypes.guess_type(path)
-            if mime and mime.startswith("image/"):
+            archive_suffix = self._match_archive_suffix(path)
+            if archive_suffix:
+                self._show_archive_preview(path)
+                self._add_info("Type", f"Archive ({archive_suffix})")
+            elif mime and mime.startswith("image/"):
                 self._show_image_thumbnail(path)
+                self._add_info("Type", mime)
+                self._add_image_metadata(path)
             elif mime and mime.startswith("text/"):
                 self._show_text_preview(path)
+                self._add_info("Type", mime)
             else:
                 self._show_file_icon(path)
+                self._add_info("Type", mime or "Unknown")
 
-            self._add_info("Type", mime or "Unknown")
             try:
                 size = os.path.getsize(path)
                 self._add_info("Size", self._format_size(size))
@@ -192,6 +230,131 @@ class PreviewPanel(QWidget):
             pass
 
         self.info_layout.addStretch()
+
+    # ── folder size (live, via DirSizeManager) ────────────────────────────
+
+    def _start_folder_size(self, path: str):
+        """Show the real recursive folder size, updating live via DirSizeManager."""
+        try:
+            from core.dir_size import format_size, get_dir_size_manager
+
+            manager = get_dir_size_manager()
+            size = manager.request_size(path)
+            if size is None:
+                # Walk scheduled: placeholder now, real value when size_ready fires.
+                self._size_row = self._add_info("Size", "...")
+                self._size_path = path
+                manager.size_ready.connect(self._on_dir_size_ready)
+            else:
+                self._add_info("Size", format_size(size))
+        except Exception:
+            pass
+
+    def _on_dir_size_ready(self, path: str, total_bytes: int):
+        """DirSizeManager.size_ready slot — refresh the size row for our folder."""
+        if path != self._size_path:
+            return  # stale result for a folder no longer previewed
+        row = self._size_row
+        self._disconnect_dir_size()
+        try:
+            from core.dir_size import format_size
+
+            text = format_size(total_bytes)
+        except Exception:
+            text = f"{int(total_bytes)} B"
+        if row is not None:
+            row.setText(f"<b>Size:</b> {text}")
+
+    def _disconnect_dir_size(self):
+        """Stop tracking folder-size updates (new preview or clear)."""
+        self._size_row = None
+        self._size_path = None
+        try:
+            from core.dir_size import get_dir_size_manager
+
+            get_dir_size_manager().size_ready.disconnect(self._on_dir_size_ready)
+        except (TypeError, RuntimeError):
+            pass  # not currently connected / manager gone
+
+    # ── archive contents preview ──────────────────────────────────────────
+
+    @staticmethod
+    def _match_archive_suffix(path: str) -> str | None:
+        """Return the archive suffix this path ends with, or None."""
+        lower = path.lower()
+        for suffix in ARCHIVE_SUFFIXES:
+            if lower.endswith(suffix):
+                return suffix
+        return None
+
+    def _show_archive_preview(self, path: str):
+        """Inline preview of archive contents: entry count + first entries."""
+        try:
+            too_big = os.path.getsize(path) > ARCHIVE_INLINE_MAX_BYTES
+        except OSError:
+            too_big = True
+        if too_big or path.lower().endswith(_ARCHIVE_SLOW_SUFFIXES):
+            # Slow format (7z CLI / zstd decompress) or huge archive: icon
+            # fallback, same as corrupt archives, so the UI never freezes.
+            self._show_file_icon(path)
+            return
+        try:
+            from core.archive_ops import list_archive
+
+            entries = list_archive(path)
+        except Exception:
+            self._show_file_icon(path)  # corrupt / unsupported backend: icon fallback
+            return
+
+        lines = []
+        for entry in entries[:ARCHIVE_PREVIEW_LIMIT]:
+            display = entry["name"] + ("/" if entry["is_dir"] else "")
+            if not entry["is_dir"]:
+                display += f"  ({entry['size']} B)"
+            lines.append(display)
+        if len(entries) > ARCHIVE_PREVIEW_LIMIT:
+            lines.append(f"… and {len(entries) - ARCHIVE_PREVIEW_LIMIT} more")
+
+        self.thumbnail_label.setText("\n".join(lines) if lines else "(empty archive)")
+        self.thumbnail_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.thumbnail_label.setFont(QFont("Monospace", 8))
+        self.thumbnail_label.setWordWrap(True)
+        self._add_info("Entries", str(len(entries)))
+
+    # ── image metadata (Pillow) ───────────────────────────────────────────
+
+    def _add_image_metadata(self, path: str):
+        """Add Pillow dimensions + basic EXIF (camera / date) rows when present."""
+        try:
+            from PIL import Image
+
+            with Image.open(path) as img:
+                self._add_info("Dimensions", f"{img.width} x {img.height}")
+                exif = img.getexif()
+                camera = " ".join(
+                    part
+                    for part in (
+                        self._exif_text(exif.get(_EXIF_TAG_MAKE)),
+                        self._exif_text(exif.get(_EXIF_TAG_MODEL)),
+                    )
+                    if part
+                )
+                if camera:
+                    self._add_info("Camera", camera)
+                date = self._exif_text(exif.get(_EXIF_TAG_DATETIME))
+                if date:
+                    self._add_info("Date", date)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _exif_text(value) -> str:
+        """EXIF values may arrive as str or bytes; normalize to clean text."""
+        if isinstance(value, bytes):
+            return value.decode("utf-8", "replace").replace("\x00", " ").strip()
+        if value is None:
+            return ""
+        return str(value).replace("\x00", " ").strip()
 
     def _show_image_thumbnail(self, path: str):
         self._current_image_path = path
@@ -254,12 +417,12 @@ class PreviewPanel(QWidget):
             self.thumbnail_label.setText("📄")
             self.thumbnail_label.setFont(QFont("", 48))
 
-    def _add_info(self, label: str, value: str):
+    def _add_info(self, label: str, value: str) -> QLabel:
         row = QLabel(f"<b>{label}:</b> {value}")
         row.setObjectName("previewInfoRow")
         row.setWordWrap(True)
-        row.setObjectName("previewInfoRow")
         self.info_layout.addWidget(row)
+        return row
 
     def _clear_info(self):
         while self.info_layout.count():
@@ -268,6 +431,7 @@ class PreviewPanel(QWidget):
                 child.widget().deleteLater()
 
     def clear(self):
+        self._disconnect_dir_size()
         self._clear_info()
         self.thumbnail_label.clear()
         self.thumbnail_label.setStyleSheet("")

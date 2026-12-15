@@ -5,7 +5,9 @@ import os
 
 from core.settings import Settings
 
-SESSION_FILE = os.path.expanduser("~/.config/ultrafinder/session.json")
+# Session file location. ULTRAFINDER_CONFIG_DIR overrides (test isolation).
+_SESSION_DIR = os.environ.get("ULTRAFINDER_CONFIG_DIR") or os.path.expanduser("~/.config/ultrafinder")
+SESSION_FILE = os.path.join(_SESSION_DIR, "session.json")
 
 
 def save_session(app):

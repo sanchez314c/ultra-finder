@@ -1,13 +1,67 @@
 """Detail list view with columns — Name, Size, Type, Date Modified."""
 
 import os
+import stat
 
 from PyQt6.QtCore import QDir, QModelIndex, Qt, pyqtSignal
 from PyQt6.QtGui import QFileSystemModel, QKeyEvent, QMouseEvent
 from PyQt6.QtWidgets import QAbstractItemView, QFrame, QHeaderView, QTreeView
 
+from core.dir_size import format_size, get_dir_size_manager
 from widgets.folders_first_proxy import FoldersFirstProxy
 from widgets.ghost_delegate import GhostDelegate
+
+
+class SizeAwareFileSystemModel(QFileSystemModel):
+    """QFileSystemModel that shows real recursive folder sizes in the Size column.
+
+    While a folder walk is pending the Size cell shows "..."; when the shared
+    DirSizeManager finishes it emits size_ready and the cell updates via
+    dataChanged (which also re-sorts). `size()` returns real numeric sizes for
+    files AND folders so sorting by Size is meaningful for both.
+    Symlinks always report the size of the link itself, never the target.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._sizes = get_dir_size_manager()
+        self._sizes.size_ready.connect(self._on_size_ready)
+
+    def size(self, index: QModelIndex) -> int:  # numeric sort source (FoldersFirstProxy.lessThan)
+        if not index.isValid():
+            return 0
+        path = self.filePath(index)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return 0
+        if not stat.S_ISDIR(st.st_mode):
+            return int(st.st_size)
+        value = self._sizes.request_size(path)  # triggers the async walk
+        return value if value is not None else 0
+
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):  # noqa: D102
+        if index.isValid() and role == Qt.ItemDataRole.DisplayRole and index.column() == 1:
+            path = self.filePath(index)
+            try:
+                is_dir = stat.S_ISDIR(os.lstat(path).st_mode)
+            except OSError:
+                return ""
+            if is_dir:
+                size = self._sizes.request_size(path)
+                return format_size(size) if size is not None else "..."
+            try:
+                return format_size(os.path.getsize(path))
+            except OSError:
+                return ""
+        return super().data(index, role)
+
+    def _on_size_ready(self, path: str, _size: int):
+        """A folder walk finished: refresh its Size cell (dynamic sort re-runs)."""
+        index = self.index(path)
+        if index.isValid():
+            same = index.siblingAtColumn(1)
+            self.dataChanged.emit(same, same)
 
 
 class ListView(QTreeView):
@@ -47,8 +101,8 @@ class ListView(QTreeView):
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
 
-        # Model
-        self._fs_model = QFileSystemModel()
+        # Model (real folder sizes in the Size column, numeric size sorting)
+        self._fs_model = SizeAwareFileSystemModel()
         self._fs_model.setRootPath(self._current_path)
         self._fs_model.setFilter(QDir.Filter.AllEntries | QDir.Filter.NoDotAndDotDot | QDir.Filter.AllDirs)
         self._fs_model.setReadOnly(False)
@@ -58,6 +112,7 @@ class ListView(QTreeView):
         self._proxy.setSourceModel(self._fs_model)
 
         self.setModel(self._proxy)
+        self._fs_model.directoryLoaded.connect(self._on_directory_loaded)
         self._set_root(self._current_path)
 
         # Column setup: Name, Size, Type, Date Modified
@@ -122,7 +177,14 @@ class ListView(QTreeView):
     def _set_root(self, path: str):
         root_index = self._fs_model.index(path)
         proxy_root = self._proxy.mapFromSource(root_index)
-        self.setRootIndex(proxy_root)
+        if proxy_root.isValid():  # never clobber a good root with an unresolvable one
+            self.setRootIndex(proxy_root)
+
+    def _on_directory_loaded(self, path: str):
+        """The model resolves directories asynchronously; once our root path is
+        loaded its proxy mapping can be resolved, so re-anchor the root index."""
+        if path == self._current_path:
+            self._set_root(self._current_path)
 
     def navigate_to(self, path: str):
         if not os.path.isdir(path):
@@ -155,13 +217,20 @@ class ListView(QTreeView):
         return self._proxy.rowCount(self.rootIndex())
 
     def get_selected_size(self) -> int:
+        """Byte total of the selection; folder sizes come from the size cache."""
         total = 0
+        manager = get_dir_size_manager()
         for path in self.get_selected_paths():
             try:
-                if os.path.isfile(path):
-                    total += os.path.getsize(path)
+                st = os.lstat(path)
             except OSError:
-                pass
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                size = manager.request_size(path)
+                if size is not None:
+                    total += size
+            else:
+                total += int(st.st_size)
         return total
 
     def set_show_hidden(self, show: bool):

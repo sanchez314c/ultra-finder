@@ -7,11 +7,14 @@ import subprocess
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QMessageBox
+from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox
 
+from core.archive_ops import ArchiveError, ArchiveTraversalError, create_archive, extract_archive
 from core.clipboard import FileClipboard
 from core.file_tags import TAG_COLORS, get_tag, remove_tag, set_tag
+from core.portal_dialogs import get_existing_directory, get_save_file_name
 from core.settings import Settings
+from core.trash_undo import move_to_trash
 
 
 def _is_visible(key: str) -> bool:
@@ -31,7 +34,6 @@ def build_context_menu(path: str, current_dir: str, parent=None) -> QMenu:
     """
     menu = QMenu(parent)
     clipboard = FileClipboard.instance()
-    settings = Settings.instance()
     is_file = os.path.isfile(path)
     is_dir = os.path.isdir(path)
     is_on_item = path != current_dir
@@ -134,6 +136,25 @@ def build_context_menu(path: str, current_dir: str, parent=None) -> QMenu:
         rotate_right = menu.addAction(QIcon.fromTheme("object-rotate-right"), "Rotate Right")
         rotate_right.triggered.connect(lambda: _rotate_image(path, 90, parent))
 
+    # === Extract archive ===
+    if is_on_item and is_file and _is_archive(path):
+        menu.addSeparator()
+        extract_here = menu.addAction(QIcon.fromTheme("archive-insert"), "Extract Here")
+        extract_here.triggered.connect(lambda: _extract_here(path, parent))
+
+        extract_to = menu.addAction(QIcon.fromTheme("folder-open"), "Extract To...")
+        extract_to.triggered.connect(lambda: _extract_to(path, parent))
+
+    # === Compress submenu ===
+    if is_on_item:
+        menu.addSeparator()
+        compress_menu = menu.addMenu(QIcon.fromTheme("package-x-generic"), "Compress...")
+        compress_zip = compress_menu.addAction("Compress to .zip")
+        compress_zip.triggered.connect(lambda: _compress(path, ".zip", parent))
+
+        compress_targz = compress_menu.addAction("Compress to .tar.gz")
+        compress_targz.triggered.connect(lambda: _compress(path, ".tar.gz", parent))
+
     menu.addSeparator()
 
     # === Tags submenu ===
@@ -194,11 +215,19 @@ def build_context_menu(path: str, current_dir: str, parent=None) -> QMenu:
 # Image extensions for rotate detection
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".ico"}
 
+# Archive suffixes handled by core.archive_ops
+_ARCHIVE_EXTENSIONS = (".zip", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".7z", ".tar")
+
 
 def _is_image_file(path: str) -> bool:
     """Check if a file is a rotatable image (excludes SVG — vector, not raster)."""
     ext = os.path.splitext(path)[1].lower()
     return ext in _IMAGE_EXTENSIONS
+
+
+def _is_archive(path: str) -> bool:
+    """Check if a file is an extractable archive per core.archive_ops."""
+    return path.lower().endswith(_ARCHIVE_EXTENSIONS)
 
 
 def _make_tag_dot_icon(color_hex: str) -> QIcon:
@@ -267,14 +296,14 @@ def _open_in_new_tab(path: str, parent):
 
 
 def _move_to(path: str, parent):
-    dest = QFileDialog.getExistingDirectory(parent, "Move to...", os.path.dirname(path))
+    dest = get_existing_directory(parent, "Move to...", os.path.dirname(path))
     if dest:
         clipboard = FileClipboard.instance()
         clipboard.paste_requested.emit([path], dest, "cut")
 
 
 def _copy_to(path: str, parent):
-    dest = QFileDialog.getExistingDirectory(parent, "Copy to...", os.path.dirname(path))
+    dest = get_existing_directory(parent, "Copy to...", os.path.dirname(path))
     if dest:
         clipboard = FileClipboard.instance()
         clipboard.paste_requested.emit([path], dest, "copy")
@@ -309,6 +338,10 @@ def _rename(path: str, parent):
             os.rename(path, new_path)
         except OSError as e:
             QMessageBox.warning(parent, "Error", f"Could not rename: {e}")
+            return
+        undo_stack = _find_undo_stack(parent)
+        if undo_stack is not None:
+            undo_stack.record_rename(path, new_path)
 
 
 def _make_symlink(path: str, current_dir: str, parent):
@@ -321,38 +354,31 @@ def _make_symlink(path: str, current_dir: str, parent):
 
 
 def _move_to_trash(path: str, parent):
-    """Move file to freedesktop trash."""
+    """Move file to the XDG trash via core.trash_undo (gio when available).
+
+    Records the operation on the window's undo stack when one is exposed,
+    so the deletion can be reverted with undo.
+    """
     try:
-        trash_dir = os.path.expanduser("~/.local/share/Trash")
-        trash_files = os.path.join(trash_dir, "files")
-        trash_info = os.path.join(trash_dir, "info")
-        os.makedirs(trash_files, exist_ok=True)
-        os.makedirs(trash_info, exist_ok=True)
-
-        basename = os.path.basename(path)
-        dest = os.path.join(trash_files, basename)
-
-        # Handle collision
-        counter = 1
-        while os.path.exists(dest):
-            name, ext = os.path.splitext(basename)
-            dest = os.path.join(trash_files, f"{name} ({counter}){ext}")
-            counter += 1
-
-        # Write .trashinfo (URL-encode path per freedesktop.org Trash spec)
-        from datetime import datetime
-        from urllib.parse import quote
-
-        info_path = os.path.join(trash_info, os.path.basename(dest) + ".trashinfo")
-        encoded_path = quote(path, safe="/")
-        with open(info_path, "w") as f:
-            f.write("[Trash Info]\n")
-            f.write(f"Path={encoded_path}\n")
-            f.write(f"DeletionDate={datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}\n")
-
-        shutil.move(path, dest)
+        trashed = move_to_trash(path)
     except OSError as e:
         QMessageBox.warning(parent, "Error", f"Could not move to trash: {e}")
+        return
+    undo_stack = _find_undo_stack(parent)
+    if undo_stack is not None and trashed is not None:
+        undo_stack.record_trash(path, trashed)
+    _refresh(parent)
+
+
+def _find_undo_stack(parent):
+    """Walk up the widget chain looking for an exposed undo_stack (UndoStack)."""
+    widget = parent
+    while widget:
+        stack = getattr(widget, "undo_stack", None)
+        if stack is not None and hasattr(stack, "record_trash"):
+            return stack
+        widget = widget.parent() if hasattr(widget, "parent") else None
+    return None
 
 
 def _delete_permanently(path: str, parent):
@@ -371,6 +397,59 @@ def _delete_permanently(path: str, parent):
                 os.remove(path)
         except OSError as e:
             QMessageBox.warning(parent, "Error", f"Could not delete: {e}")
+
+
+def _extract_here(path: str, parent):
+    """Extract an archive into the directory containing it."""
+    _extract_archive(path, os.path.dirname(path), parent)
+
+
+def _extract_to(path: str, parent):
+    """Extract an archive into a user-chosen destination directory."""
+    dest_dir = get_existing_directory(parent, "Extract To...", os.path.dirname(path))
+    if dest_dir:
+        _extract_archive(path, dest_dir, parent)
+
+
+def _extract_archive(path: str, dest_dir: str, parent):
+    """Run core.archive_ops.extract_archive with traversal/error reporting."""
+    name = os.path.basename(path)
+    try:
+        extract_archive(path, dest_dir)
+    except ArchiveTraversalError as e:
+        QMessageBox.warning(
+            parent,
+            "Unsafe Archive",
+            f"Refused to extract '{name}': an archive member tried to escape "
+            f"the destination directory.\n\n{e}",
+        )
+        return
+    except ArchiveError as e:
+        QMessageBox.warning(parent, "Extraction Error", f"Could not extract '{name}':\n\n{e}")
+        return
+    except OSError as e:
+        QMessageBox.warning(parent, "Extraction Error", f"Could not extract '{name}':\n\n{e}")
+        return
+    _refresh(parent)
+
+
+def _compress(path: str, suffix: str, parent):
+    """Create an archive of the selection via core.archive_ops.create_archive."""
+    default_path = os.path.join(os.path.dirname(path), os.path.basename(path) + suffix)
+    dest = get_save_file_name(parent, f"Compress to {suffix}", default_path, f"Archive (*{suffix})")
+    if not dest:
+        return
+    if not dest.lower().endswith(suffix):
+        dest += suffix
+    try:
+        create_archive([path], dest)
+    except ArchiveError as e:
+        QMessageBox.warning(parent, "Compression Error", f"Could not create archive:\n\n{e}")
+        return
+    except OSError as e:
+        QMessageBox.warning(parent, "Compression Error", f"Could not create archive:\n\n{e}")
+        return
+    _refresh(parent)
 
 
 def _open_terminal(directory: str):

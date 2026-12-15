@@ -17,6 +17,8 @@ class TitleBar(QWidget):
         self.setFixedHeight(48)
         self._parent_window = parent_window
         self._drag_pos = None
+        self._system_move_started = False
+        self._press_pos = None
 
         self._setup_ui()
 
@@ -148,9 +150,23 @@ class TitleBar(QWidget):
         layout.addWidget(self.close_btn)
 
     def _on_minimize(self):
+        # Qt minimize is suppressed on Hyprland (no compositor minimize);
+        # route through Omarchy's own controls, targeted by PID+class.
+        if self._parent_window._chrome_mode == "compositor":
+            from core.hyprland_window import minimize
+
+            if minimize():
+                return
         self._parent_window.showMinimized()
 
     def _on_maximize(self):
+        # Qt maximize requests are suppressed by Omarchy; use the desktop's
+        # own dispatcher (PID+class targeted) in compositor mode.
+        if self._parent_window._chrome_mode == "compositor":
+            from core.hyprland_window import toggle_maximize
+
+            if toggle_maximize():
+                return
         if self._parent_window.isMaximized():
             self._parent_window.showNormal()
         else:
@@ -160,24 +176,51 @@ class TitleBar(QWidget):
         self._parent_window.close()
 
     # --- Window drag handling ---
+    # Native Wayland (and most X11 WMs) own window placement: a frameless
+    # client cannot move() itself. Doctrine port: drag requests go through
+    # QWindow.startSystemMove (xdg_toplevel.move / _NET_WM_MOVERESIZE); the
+    # manual offset math below is the fallback for platforms where the
+    # compositor declines (e.g. offscreen test runs).
 
     def mousePressEvent(self, event: QMouseEvent):
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_pos = event.globalPosition().toPoint() - self._parent_window.frameGeometry().topLeft()
+            self._press_pos = event.globalPosition().toPoint()
+            self._system_move_started = False
             event.accept()
 
     def mouseMoveEvent(self, event: QMouseEvent):
-        if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            # Un-maximize on drag
-            if self._parent_window.isMaximized():
-                self._parent_window.showNormal()
-                # Recalculate drag position after un-maximize
-                self._drag_pos = QPoint(self.width() // 2, 24)
-            self._parent_window.move(event.globalPosition().toPoint() - self._drag_pos)
+        if not (self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton):
+            return
+
+        # Un-maximize on drag (past a threshold so a click doesn't toggle)
+        if self._parent_window.isMaximized():
+            if self._press_pos is None or (event.globalPosition().toPoint() - self._press_pos).manhattanLength() < 8:
+                event.accept()
+                return
+            self._parent_window.showNormal()
+            # Keep the cursor on the title bar after un-maximize
+            self._drag_pos = QPoint(self.width() // 2, 24)
+
+        if self._system_move_started:
             event.accept()
+            return
+
+        w = self._parent_window.windowHandle()
+        if w is not None and w.startSystemMove():
+            # Compositor runs the interactive move loop from here on.
+            self._system_move_started = True
+            event.accept()
+            return
+
+        # Fallback: client-side move (offscreen / no compositor support)
+        self._parent_window.move(event.globalPosition().toPoint() - self._drag_pos)
+        event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent):
         self._drag_pos = None
+        self._press_pos = None
+        self._system_move_started = False
         event.accept()
 
     def mouseDoubleClickEvent(self, event: QMouseEvent):

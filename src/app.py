@@ -3,7 +3,7 @@
 import os
 import random
 
-from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PyQt6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QBrush,
@@ -34,8 +34,19 @@ from PyQt6.QtWidgets import (
 
 from core.clipboard import FileClipboard
 from core.copy_queue import CopyQueue
+from core.desktop import (
+    APP_MARGIN,
+    DEFAULT_HEIGHT,
+    DEFAULT_WIDTH,
+    PANEL_RADIUS,
+    RESIZE_GRAB_WIDTH,
+    chrome_mode,
+)
+from core.dir_size import get_dir_size_manager
+from core.git_status import get_git_status_async
 from core.session import restore_session, save_session
 from core.settings import Settings
+from core.trash_undo import UndoStack
 from core.workspace import WorkspaceManager
 from widgets.command_palette import CommandPalette, build_commands
 from widgets.drop_stack import DropStack
@@ -43,6 +54,12 @@ from widgets.file_panel import FilePanel
 from widgets.sidebar import Sidebar
 from widgets.terminal_panel import TerminalPanel
 from widgets.title_bar import TitleBar
+
+
+class _GitBadgeRelay(QObject):
+    """Marshals git-status results from the worker thread onto the GUI thread."""
+
+    status_ready = pyqtSignal(object)
 
 
 def _build_noise_tile(size: int = 64) -> QImage:
@@ -74,6 +91,13 @@ class GlassShadowFrame(QWidget):
         self._shadow_cache: QPixmap | None = None
         self._accent_color = QColor(20, 184, 166)  # default teal
         self._container_radius = 18
+        self._shadow_enabled = True
+
+    def set_shadow_enabled(self, enabled: bool):
+        """Disable shadow painting in compositor-chrome mode (compositor draws it)."""
+        self._shadow_enabled = enabled
+        self._shadow_cache = None
+        self.update()
 
     def set_accent_color(self, color: QColor):
         self._accent_color = color
@@ -142,6 +166,8 @@ class GlassShadowFrame(QWidget):
         self._shadow_cache = pix
 
     def paintEvent(self, event):
+        if not self._shadow_enabled:
+            return
         if self._shadow_cache is None or self._shadow_cache.size() != self.size():
             self._rebuild_shadow_cache()
         if self._shadow_cache:
@@ -186,6 +212,14 @@ class RoundedContainer(QWidget):
         self._user_transparency = 0.0
         # Paint cache
         self._glass_cache: QPixmap | None = None
+        self._mask_enabled = True
+
+    def set_mask_enabled(self, enabled: bool):
+        """Disable the corner mask in compositor-chrome mode (compositor rounds)."""
+        self._mask_enabled = enabled
+        if not enabled:
+            self.clearMask()
+        self.update()
 
     def set_theme_colors(self, bg_top: str, bg_bottom: str):
         """Update container gradient colors for theme."""
@@ -382,7 +416,10 @@ class RoundedContainer(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._glass_cache = None
-        # Clip to rounded rect
+        if not self._mask_enabled:
+            return
+        # Clip to rounded rect (app-chrome mode only — the compositor rounds
+        # on Hyprland, and a client mask fights compositor rounding/blur)
         path = QPainterPath()
         path.addRoundedRect(QRectF(self.rect()), self._radius, self._radius)
         region = QRegion(path.toFillPolygon().toPolygon())
@@ -397,6 +434,15 @@ class NeoStatusBar(QWidget):
         self.setObjectName("neoStatusBar")
         self.setAutoFillBackground(True)
         self.setFixedHeight(28)
+
+        # Parent-owned single-shot timer for timed status messages — replaces
+        # the old unguarded QTimer.singleShot(...) lambda, which could fire
+        # into the deleted status_text QLabel after close (use-after-free).
+        # Qt parent ownership destroys the timer with this bar, so it can
+        # never fire after the label is gone.
+        self._reset_timer = QTimer(self)
+        self._reset_timer.setSingleShot(True)
+        self._reset_timer.timeout.connect(self._reset_status_text)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 0, 16, 0)
@@ -425,6 +471,12 @@ class NeoStatusBar(QWidget):
 
         layout.addStretch()
 
+        # Git branch badge (hidden until the app browses inside a git repo)
+        self.branch_label = QLabel()
+        self.branch_label.setObjectName("statusBranch")
+        self.branch_label.hide()
+        layout.addWidget(self.branch_label)
+
         # Version (right side — ONLY version, no app name)
         from __version__ import __version__
 
@@ -449,9 +501,24 @@ class NeoStatusBar(QWidget):
     def showMessage(self, msg: str, timeout: int = 0):
         self.status_text.setText(msg)
         if timeout > 0:
-            from PyQt6.QtCore import QTimer
+            self._reset_timer.start(timeout)
 
-            QTimer.singleShot(timeout, lambda: self.status_text.setText("Status: Ready"))
+    def set_git_branch(self, branch: str | None):
+        """Show the git branch badge while browsing inside a repo; hide otherwise."""
+        if branch:
+            self.branch_label.setText(f"git: {branch}")
+            self.branch_label.show()
+        else:
+            self.branch_label.hide()
+
+    def _reset_status_text(self):
+        """Restore the default text when a timed status message expires."""
+        try:
+            self.status_text.setText("Status: Ready")
+        except RuntimeError:
+            # Wrapped QLabel already destroyed — nothing to reset. (Should
+            # not happen: the timer dies with this widget via Qt ownership.)
+            pass
 
     @staticmethod
     def _format_size(size_bytes: int) -> str:
@@ -466,21 +533,40 @@ class NeoStatusBar(QWidget):
 
 
 class UltraFinderApp(QMainWindow):
-    """Main application window — frameless floating glass panel."""
+    """Main application window — frameless floating glass panel.
 
-    # Edge resize constants
-    EDGE_MARGIN = 12  # pixels from window edge to trigger resize cursor
+    Desktop-detected chrome (window-fix doctrine, Qt port):
+    - compositor (Hyprland): window IS the panel — zero margin, no painted
+      shadow, no corner mask; move/resize go through the compositor via
+      QWindow.startSystemMove/startSystemResize (native Wayland protocols).
+    - app (other desktops): transparent APP_MARGIN hosting a painted soft
+      shadow; resize grabs sit on the visible panel edge.
+    """
+
+    # Edge resize grab width. In compositor mode the grab sits on the window
+    # edge; in app mode it straddles the visible panel edge at APP_MARGIN.
+    EDGE_MARGIN = RESIZE_GRAB_WIDTH
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle("UltraFinder")
         self.setMinimumSize(QSize(1000, 650))
-        self.resize(1400, 800)
+        self.resize(DEFAULT_WIDTH, DEFAULT_HEIGHT)
 
         # Frameless + transparent for the float effect
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)
+
+        # Desktop-detected chrome: compositor (Hyprland) vs app-drawn
+        self._chrome_mode = chrome_mode()
+
+        # Window-level drops: external paths LOADED into the app (navigation),
+        # never interpreted as copy/move operations.
+        self.setAcceptDrops(True)
+
+        # Panel radius, exposed for the Hyprland window rule (rounding).
+        self.panel_radius = PANEL_RADIUS
 
         self._dual_pane = False
         self._show_hidden = False
@@ -502,6 +588,13 @@ class UltraFinderApp(QMainWindow):
         self.copy_queue.operation_started.connect(self._on_copy_started)
         self.copy_queue.operation_complete.connect(self._on_copy_complete)
         self.copy_queue.operation_error.connect(self._on_copy_error)
+
+        # Undo/redo stack for destructive file operations (rename/move/trash).
+        # Operations record into it; Ctrl+Z / Ctrl+Shift+Z revert/re-apply.
+        self.undo_stack = UndoStack(self)
+
+        # Last path the status-bar git badge was computed for (cache guard).
+        self._git_badge_path: str | None = None
 
         # Initialize workspace manager
         self._workspace_mgr = WorkspaceManager.instance()
@@ -544,17 +637,26 @@ class UltraFinderApp(QMainWindow):
         # Apply initial settings state
         self._apply_settings()
 
+        # Show the git badge for wherever the session restored us to
+        self._refresh_git_badge(self._active_panel().current_path())
+
     def _setup_ui(self):
         # Outer shadow frame — paints manual multi-layer shadows (no offscreen buffer)
         self.shadow_frame = GlassShadowFrame()
         self.shadow_frame.setMouseTracking(True)
         self.setCentralWidget(self.shadow_frame)
+        # Desktop-detected chrome: on Hyprland the window IS the panel (the
+        # compositor rounds + shadows it); everywhere else keep the transparent
+        # margin that hosts the app-painted soft shadow.
+        self.shadow_frame.set_shadow_enabled(self._chrome_mode == "app")
+        margin = APP_MARGIN if self._chrome_mode == "app" else 0
         outer_layout = QVBoxLayout(self.shadow_frame)
-        outer_layout.setContentsMargins(18, 18, 18, 18)
+        outer_layout.setContentsMargins(margin, margin, margin, margin)
         outer_layout.setSpacing(0)
 
         # Rounded container — the 8-layer "glass panel"
         self.container = RoundedContainer()
+        self.container.set_mask_enabled(self._chrome_mode == "app")
 
         container_layout = QVBoxLayout(self.container)
         container_layout.setContentsMargins(0, 0, 0, 0)
@@ -680,6 +782,16 @@ class UltraFinderApp(QMainWindow):
         # ── Edit ──
         edit_menu = self.menu_bar.addMenu("&Edit")
 
+        act = edit_menu.addAction("Undo")
+        act.setShortcut(QKeySequence("Ctrl+Z"))
+        act.triggered.connect(self._undo_last)
+
+        act = edit_menu.addAction("Redo")
+        act.setShortcut(QKeySequence("Ctrl+Shift+Z"))
+        act.triggered.connect(self._redo_last)
+
+        edit_menu.addSeparator()
+
         act = edit_menu.addAction("Cut")
         act.setShortcut(QKeySequence("Ctrl+X"))
         act.triggered.connect(self._cut)
@@ -795,6 +907,10 @@ class UltraFinderApp(QMainWindow):
         act.setShortcut(QKeySequence("Ctrl+Shift+P"))
         act.triggered.connect(self._show_command_palette)
 
+        act = tools_menu.addAction("Search Files && Content...")
+        act.setShortcut(QKeySequence("Ctrl+Shift+F"))
+        act.triggered.connect(self._show_search)
+
         tools_menu.addSeparator()
 
         act = tools_menu.addAction("Folder Compare && Sync...")
@@ -828,9 +944,17 @@ class UltraFinderApp(QMainWindow):
 
     # ─── Edge resize for frameless window ───
 
+    def _grab_margin(self) -> int:
+        """Grab-zone depth. Compositor mode: window edge. App mode: zone
+        straddles the visible panel edge (APP_MARGIN) so the grab sits on
+        the edge the user actually sees, not inside the shadow margin."""
+        if self._chrome_mode == "compositor":
+            return RESIZE_GRAB_WIDTH
+        return APP_MARGIN + RESIZE_GRAB_WIDTH
+
     def _edge_at(self, pos: QPoint) -> str:
         """Return edge/corner string based on mouse position relative to window."""
-        m = self.EDGE_MARGIN
+        m = self._grab_margin()
         rect = self.rect()
         edge = ""
         if pos.y() <= m:
@@ -842,6 +966,32 @@ class UltraFinderApp(QMainWindow):
         elif pos.x() >= rect.width() - m:
             edge += "right"
         return edge
+
+    def _start_system_resize(self, edge: str) -> bool:
+        """Ask the compositor/WM to run a native interactive resize.
+
+        This is the Qt analog of the doctrine's 'native resize' mode and the
+        ONLY way resize works on native Wayland (clients cannot setGeometry
+        themselves). Returns False when the platform can't do it (offscreen,
+        some X11 WMs) — caller falls back to manual geometry math."""
+        w = self.windowHandle()
+        if w is None:
+            return False
+        edges = Qt.Edge(0)
+        if "top" in edge:
+            edges |= Qt.Edge.TopEdge
+        if "bottom" in edge:
+            edges |= Qt.Edge.BottomEdge
+        if "left" in edge:
+            edges |= Qt.Edge.LeftEdge
+        if "right" in edge:
+            edges |= Qt.Edge.RightEdge
+        if edges == Qt.Edge(0):
+            return False
+        try:
+            return bool(w.startSystemResize(edges))
+        except RuntimeError:
+            return False
 
     def _cursor_for_edge(self, edge: str):
         """Return the appropriate cursor for a resize edge."""
@@ -861,6 +1011,11 @@ class UltraFinderApp(QMainWindow):
         if event.button() == Qt.MouseButton.LeftButton:
             edge = self._edge_at(event.pos())
             if edge:
+                if self._start_system_resize(edge):
+                    # Compositor runs the interactive resize loop natively.
+                    event.accept()
+                    return
+                # Manual fallback (offscreen / WMs without native resize)
                 self._resize_edge = edge
                 self._resize_start_pos = event.globalPosition().toPoint()
                 self._resize_start_geo = self.geometry()
@@ -915,6 +1070,62 @@ class UltraFinderApp(QMainWindow):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    # ─── External drag & drop (Folio / Nautilus / CLI) ───
+    # Doctrine: dropping a folder (or file) from the system file manager onto
+    # the window LOADS that path into the app — same as the picker button.
+    # The app must NOT navigate away, blank out, or perform any copy/move as
+    # a side effect; copy/move stay explicit (clipboard paste, Drop Stack
+    # buttons, folder sync). We therefore always propose CopyAction for
+    # hover feedback and never read proposedActions as an instruction.
+
+    def _local_drop_paths(self, event) -> list[str]:
+        mime = event.mimeData()
+        if not mime.hasUrls():
+            return []
+        paths = []
+        for url in mime.urls():
+            if url.isLocalFile():
+                path = url.toLocalFile()
+                if path and os.path.exists(path):
+                    paths.append(path)
+        return paths
+
+    def dragEnterEvent(self, event):
+        if self._local_drop_paths(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event):
+        if self._local_drop_paths(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        event.ignore()
+
+    def dropEvent(self, event):
+        paths = self._local_drop_paths(event)
+        if not paths:
+            event.ignore()
+            return
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+
+        # Resolve BEFORE any await-free heavy work: first folder wins, else
+        # navigate to the file's parent and select it (file-manager semantics).
+        folder = next((p for p in paths if os.path.isdir(p)), None)
+        panel = self._active_panel()
+        if folder:
+            panel.navigate_to(folder)
+            self.status.showMessage(f"Opened {os.path.basename(folder) or folder}", 3000)
+            return
+        target = paths[0]
+        parent = os.path.dirname(target) or target
+        panel.navigate_to(parent)
+        panel._auto_select_item(os.path.basename(target))
+        self.status.showMessage(f"Opened {os.path.basename(target)}", 3000)
 
     # ─── Zoom (Ctrl+=/Ctrl+-/Ctrl+0) ───
 
@@ -1062,6 +1273,32 @@ class UltraFinderApp(QMainWindow):
         panel = self._active_panel()
         self.clipboard.paste(panel.current_path())
 
+    def _undo_last(self):
+        """Ctrl+Z — revert the most recent recorded file operation."""
+        if not self.undo_stack.can_undo:
+            self.status.showMessage("Nothing to undo", 2000)
+            return
+        try:
+            op = self.undo_stack.undo()
+        except (OSError, RuntimeError) as exc:
+            self.status.showMessage(f"Undo failed: {exc}", 5000)
+            return
+        self.status.showMessage(f"Undo {op.kind}: {os.path.basename(op.src) or op.src} restored", 3000)
+        self._active_panel().refresh_view()
+
+    def _redo_last(self):
+        """Ctrl+Shift+Z — re-apply the most recently undone operation."""
+        if not self.undo_stack.can_redo:
+            self.status.showMessage("Nothing to redo", 2000)
+            return
+        try:
+            op = self.undo_stack.redo()
+        except (OSError, RuntimeError) as exc:
+            self.status.showMessage(f"Redo failed: {exc}", 5000)
+            return
+        self.status.showMessage(f"Redo {op.kind}: {os.path.basename(op.dest) or op.dest}", 3000)
+        self._active_panel().refresh_view()
+
     def _on_copy_started(self, desc: str):
         self.status.showMessage(desc, 5000)
 
@@ -1083,6 +1320,33 @@ class UltraFinderApp(QMainWindow):
             selected_size=info.get("size", 0),
             current_path=info.get("path", ""),
         )
+        self._refresh_git_badge(panel.current_path())
+
+    def _refresh_git_badge(self, path: str):
+        """Update the status-bar git branch badge for *path*.
+
+        Runs off the GUI thread: find_repo_root is pure os.path walking, the
+        capped git subprocess happens on a daemon thread inside
+        get_git_status_async, and the result is marshalled back through a
+        queued signal — a slow or wedged repo can never freeze navigation.
+        The path guard drops stale replies and keeps selection changes from
+        re-running it at all.
+        """
+        if path == self._git_badge_path:
+            return
+        self._git_badge_path = path
+        self.status.set_git_branch(None)  # optimistic clear; re-set on reply
+
+        relay = _GitBadgeRelay(self)
+        self._git_badge_relay = relay  # keep alive until the reply lands
+
+        def _apply(info: dict | None) -> None:
+            if path != self._git_badge_path or not info:
+                return
+            self.status.set_git_branch(info.get("branch"))
+
+        relay.status_ready.connect(_apply)
+        get_git_status_async(path, relay.status_ready.emit)
 
     def _quick_look(self, path: str):
         """Spacebar Quick Look popup for list/icon view modes."""
@@ -1185,6 +1449,31 @@ class UltraFinderApp(QMainWindow):
         dlg = DiskUsageDialog(path, parent=self)
         dlg.exec()
 
+    def _show_search(self):
+        """Ctrl+Shift+F — recursive file & content search in the active panel."""
+        from dialogs.search_dialog import SearchDialog
+
+        panel = self._active_panel()
+        dlg = SearchDialog(root_path=panel.current_path(), parent=self)
+        dlg.navigate_requested.connect(self._on_search_navigate)
+        dlg.exec()
+
+    def _on_search_navigate(self, path: str):
+        """Jump the active panel to a search result.
+
+        Folders are opened directly; files land in their parent folder with
+        the file selected (same semantics as external drops).
+        """
+        panel = self._active_panel()
+        if os.path.isdir(path):
+            panel.navigate_to(path)
+            self.status.showMessage(f"Opened {os.path.basename(path) or path}", 3000)
+            return
+        parent = os.path.dirname(path) or path
+        panel.navigate_to(parent)
+        panel._auto_select_item(os.path.basename(path))
+        self.status.showMessage(f"Opened {os.path.basename(path)}", 3000)
+
     def _show_about(self):
         from dialogs.about_dialog import AboutDialog
 
@@ -1267,4 +1556,8 @@ class UltraFinderApp(QMainWindow):
     def closeEvent(self, event):
         save_session(self)
         self.copy_queue.shutdown()
+        # Stop folder-size walks and tear the worker pool down without
+        # waiting, so the executor's non-daemon threads can never block
+        # process exit (shutdown() also cancels in-flight walks).
+        get_dir_size_manager().shutdown(wait=False)
         super().closeEvent(event)

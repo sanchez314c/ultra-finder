@@ -8,7 +8,8 @@ class WorkspaceManager:
     """Saves and restores named workspace snapshots (tabs + paths)."""
 
     _instance = None
-    WORKSPACE_DIR = os.path.expanduser("~/.config/ultrafinder/workspaces")
+    WORKSPACE_DIR = os.environ.get("ULTRAFINDER_CONFIG_DIR") or os.path.expanduser("~/.config/ultrafinder")
+    WORKSPACE_DIR = os.path.join(WORKSPACE_DIR, "workspaces")
 
     @classmethod
     def instance(cls) -> "WorkspaceManager":

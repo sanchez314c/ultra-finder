@@ -10,7 +10,6 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -62,6 +61,11 @@ class CompareWorker(QThread):
         self.left_path = left_path
         self.right_path = right_path
         self.include_hidden = include_hidden
+        self._cancel = False
+
+    def cancel(self):
+        """Request cancellation — checked between paths and directories."""
+        self._cancel = True
 
     def run(self):
         try:
@@ -72,6 +76,8 @@ class CompareWorker(QThread):
             all_paths = sorted(set(left_files.keys()) | set(right_files.keys()))
 
             for rel_path in all_paths:
+                if self._cancel:
+                    return
                 self.progress.emit(rel_path)
                 in_left = rel_path in left_files
                 in_right = rel_path in right_files
@@ -120,7 +126,8 @@ class CompareWorker(QThread):
                         )
                     )
 
-            self.compare_done.emit(results)
+            if not self._cancel:
+                self.compare_done.emit(results)
         except Exception as e:
             self.error.emit(str(e))
 
@@ -128,6 +135,8 @@ class CompareWorker(QThread):
         """Scan directory recursively, return {relative_path: info_dict}."""
         entries = {}
         for root, dirs, files in os.walk(base_path):
+            if self._cancel:
+                return entries
             # Filter hidden if needed
             if not self.include_hidden:
                 dirs[:] = [d for d in dirs if not d.startswith(".")]
@@ -180,6 +189,11 @@ class SyncWorker(QThread):
         self.right_path = right_path
         self.direction = direction
         self.delete_orphans = delete_orphans
+        self._cancel = False
+
+    def cancel(self):
+        """Request cancellation — checked between entries (partial sync)."""
+        self._cancel = True
 
     def run(self):
         import shutil
@@ -188,6 +202,8 @@ class SyncWorker(QThread):
         total = len(self.entries)
 
         for i, entry in enumerate(self.entries):
+            if self._cancel:
+                return
             self.progress.emit(i, total, entry.relative_path)
             left_full = os.path.join(self.left_path, entry.relative_path)
             right_full = os.path.join(self.right_path, entry.relative_path)
@@ -247,8 +263,9 @@ class SyncWorker(QThread):
             except Exception as e:
                 self.error.emit(entry.relative_path, str(e))
 
-        self.progress.emit(total, total, "")
-        self.sync_done.emit(synced)
+        if not self._cancel:
+            self.progress.emit(total, total, "")
+            self.sync_done.emit(synced)
 
 
 class FolderSyncDialog(QDialog):
@@ -360,7 +377,9 @@ class FolderSyncDialog(QDialog):
         layout.addLayout(summary_row)
 
     def _browse(self, side: str):
-        path = QFileDialog.getExistingDirectory(self, f"Select {side} directory")
+        from core.portal_dialogs import get_existing_directory
+
+        path = get_existing_directory(self, f"Select {side} directory")
         if path:
             if side == "left":
                 self._left_edit.setText(path)
@@ -483,14 +502,23 @@ class FolderSyncDialog(QDialog):
         self._progress_label.setText(f"Sync complete — {count} file(s) synchronized.")
         QMessageBox.information(self, "Sync Complete", f"{count} file(s) synchronized.")
 
+    @staticmethod
+    def _stop_qthread(worker):
+        """Cancel a worker and wait, bounded to 2s; hard-terminate as last
+        resort so the QThread is never destroyed while still running (that
+        aborts Qt). quit() alone is a no-op for a run() without an event
+        loop, so the workers carry an explicit cancel flag instead."""
+        if worker is not None and worker.isRunning():
+            if hasattr(worker, "cancel"):
+                worker.cancel()
+            if not worker.wait(2000):
+                worker.terminate()
+                worker.wait(2000)
+
     def closeEvent(self, event):
         """Cancel any running workers before closing."""
-        if hasattr(self, "_worker") and self._worker and self._worker.isRunning():
-            self._worker.quit()
-            self._worker.wait(2000)
-        if hasattr(self, "_sync_worker") and self._sync_worker and self._sync_worker.isRunning():
-            self._sync_worker.quit()
-            self._sync_worker.wait(2000)
+        self._stop_qthread(getattr(self, "_worker", None))
+        self._stop_qthread(getattr(self, "_sync_worker", None))
         super().closeEvent(event)
 
     @staticmethod

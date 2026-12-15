@@ -172,6 +172,10 @@ class DiskUsageDialog(QDialog):
         self._worker: ScanWorker | None = None
         self._root_entry: DirEntry | None = None
         self._bar_delegate = BarDelegate()
+        # Cancel the worker on every close path — accept()/reject() bypass
+        # closeEvent, so hook the finished signal too. (A scan starts during
+        # __init__, so the worker is usually still running on early close.)
+        self.finished.connect(self._stop_worker)
         self._setup_ui()
         self._start_scan()
 
@@ -329,8 +333,14 @@ class DiskUsageDialog(QDialog):
             self.setWindowTitle(f"Disk Usage — {os.path.basename(parent) or parent}")
             self._start_scan()
 
-    def closeEvent(self, event):
-        if self._worker and self._worker.isRunning():
+    def _stop_worker(self):
+        """Cancel the scan worker and wait, bounded so closing never hangs."""
+        if self._worker is not None and self._worker.isRunning():
             self._worker.cancel()
-            self._worker.wait()
+            if not self._worker.wait(2000):
+                self._worker.terminate()
+                self._worker.wait(2000)
+
+    def closeEvent(self, event):
+        self._stop_worker()
         super().closeEvent(event)

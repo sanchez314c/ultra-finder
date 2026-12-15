@@ -164,18 +164,18 @@ class DropStack(QWidget):
         self._lbl_size.setText(self._format_size(total_size))
 
     def _do_copy(self):
-        """Open folder dialog and emit copy_requested."""
-        from PyQt6.QtWidgets import QFileDialog
+        """Open folder dialog and emit copy_requested (explicit user action)."""
+        from core.portal_dialogs import get_existing_directory
 
-        dest = QFileDialog.getExistingDirectory(self, "Copy To...", os.path.expanduser("~"))
+        dest = get_existing_directory(self, "Copy To...", os.path.expanduser("~"))
         if dest:
             self.copy_requested.emit(list(self._paths), dest)
 
     def _do_move(self):
-        """Open folder dialog and emit move_requested."""
-        from PyQt6.QtWidgets import QFileDialog
+        """Open folder dialog and emit move_requested (explicit user action)."""
+        from core.portal_dialogs import get_existing_directory
 
-        dest = QFileDialog.getExistingDirectory(self, "Move To...", os.path.expanduser("~"))
+        dest = get_existing_directory(self, "Move To...", os.path.expanduser("~"))
         if dest:
             self.move_requested.emit(list(self._paths), dest)
             self.clear()  # Clear after move

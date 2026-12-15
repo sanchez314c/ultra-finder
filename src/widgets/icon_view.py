@@ -1,13 +1,111 @@
 """Icon/grid view for file browsing."""
 
 import os
+import stat
 
-from PyQt6.QtCore import QDir, QModelIndex, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QFileSystemModel, QKeyEvent, QMouseEvent
-from PyQt6.QtWidgets import QAbstractItemView, QFrame, QListView
+from PyQt6.QtCore import QDir, QModelIndex, QRect, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeyEvent, QMouseEvent, QPainter
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QFrame,
+    QListView,
+    QStyle,
+    QStyleOptionViewItem,
+)
 
+from core.clipboard import FileClipboard
+from core.dir_size import DirSizeToolTipModel, format_size, get_dir_size_manager
 from widgets.folders_first_proxy import FoldersFirstProxy
-from widgets.thumbnail_delegate import ThumbnailDelegate
+from widgets.thumbnail_delegate import ThumbnailDelegate, _is_image_file, get_thumbnail
+
+
+class SizeAwareThumbnailDelegate(ThumbnailDelegate):
+    """ThumbnailDelegate that renders a second text line with the real size.
+
+    Files show their size immediately; folders show "..." until the shared
+    DirSizeManager finishes the walk, then update via size_ready.
+    """
+
+    def __init__(self, icon_size: int = 64, parent=None):
+        super().__init__(icon_size, parent)
+        self._sizes = get_dir_size_manager()
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
+        path = self._resolve_path(index)
+        is_cut = bool(path) and FileClipboard.instance().is_cut(path)
+
+        if is_cut:
+            painter.save()
+            painter.setOpacity(0.4)
+
+        if option.decorationPosition == QStyleOptionViewItem.Position.Top:
+            self._paint_icon_mode(painter, option, index, path)
+        else:
+            super().paint(painter, option, index)  # list mode: base rendering
+
+        if is_cut:
+            painter.restore()
+
+        if path:
+            self._draw_tag_dot(painter, option, path)
+
+    def _paint_icon_mode(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex, path: str):
+        """Icon-on-top layout: thumbnail/icon, name line, then the size line."""
+        style = option.widget.style() if option.widget else None
+        if style:
+            style.drawPrimitive(QStyle.PrimitiveElement.PE_PanelItemViewItem, option, painter, option.widget)
+
+        rect = option.rect
+        name = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+
+        thumb = None
+        if path and _is_image_file(path) and os.path.isfile(path):
+            thumb = get_thumbnail(path, self._icon_size)
+
+        icon_side = min(rect.width() - 8, self._icon_size)
+        icon_rect = QRect(rect.x() + (rect.width() - icon_side) // 2, rect.y() + 4, icon_side, icon_side)
+        if thumb:
+            painter.drawPixmap(icon_rect.topLeft(), thumb)
+        elif not icon_rect.isNull():
+            mode = QIcon.Mode.Selected if option.state & QStyle.StateFlag.State_Selected else QIcon.Mode.Normal
+            if not (option.state & QStyle.StateFlag.State_Enabled):
+                mode = QIcon.Mode.Disabled
+            option.icon.paint(painter, icon_rect, Qt.AlignmentFlag.AlignCenter, mode, QIcon.State.On)
+
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        text_color = option.palette.color(
+            option.palette.ColorRole.HighlightedText if selected else option.palette.ColorRole.Text
+        )
+        fm = QFontMetrics(option.font)
+
+        # Name line directly under the icon
+        y = icon_rect.bottom() + 2
+        name_rect = QRect(rect.x() + 2, y, rect.width() - 4, fm.height())
+        painter.setPen(text_color)
+        painter.drawText(
+            name_rect,
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+            fm.elidedText(name, Qt.TextElideMode.ElideMiddle, name_rect.width()),
+        )
+
+        # Size line (smaller, dimmed) under the name
+        size = self._sizes.request_size(path) if path else None  # triggers async walk for folders
+        size_text = format_size(size) if size is not None else "..."
+        small_font = QFont(option.font)
+        small_font.setPointSizeF(max(7.0, option.font.pointSizeF() - 1.5))
+        small_fm = QFontMetrics(small_font)
+        size_rect = QRect(rect.x() + 2, y + fm.height() + 1, rect.width() - 4, small_fm.height())
+        dim = QColor(text_color)
+        dim.setAlpha(180)
+        painter.save()
+        painter.setFont(small_font)
+        painter.setPen(dim)
+        painter.drawText(
+            size_rect,
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+            small_fm.elidedText(size_text, Qt.TextElideMode.ElideMiddle, size_rect.width()),
+        )
+        painter.restore()
 
 
 class IconView(QListView):
@@ -29,7 +127,7 @@ class IconView(QListView):
         self.setViewMode(QListView.ViewMode.IconMode)
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setIconSize(QSize(64, 64))
-        self.setGridSize(QSize(100, 100))
+        self.setGridSize(QSize(100, 112))  # extra height for the size subtitle line
         self.setSpacing(8)
         self.setUniformItemSizes(True)
         self.setWrapping(True)
@@ -40,8 +138,8 @@ class IconView(QListView):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._on_context_menu)
 
-        # Thumbnail delegate with ghost support for cut files
-        self._thumb_delegate = ThumbnailDelegate(icon_size=64, parent=self)
+        # Thumbnail delegate with ghost support, cut-file ghosting and a real-size subtitle
+        self._thumb_delegate = SizeAwareThumbnailDelegate(icon_size=64, parent=self)
         self.setItemDelegate(self._thumb_delegate)
 
         # Drag & drop
@@ -51,8 +149,8 @@ class IconView(QListView):
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
 
-        # Model
-        self._fs_model = QFileSystemModel()
+        # Model (tooltips carry the real file/folder size)
+        self._fs_model = DirSizeToolTipModel()
         self._fs_model.setRootPath(self._current_path)
         self._fs_model.setFilter(QDir.Filter.AllEntries | QDir.Filter.NoDotAndDotDot | QDir.Filter.AllDirs)
         self._fs_model.setReadOnly(False)
@@ -62,12 +160,18 @@ class IconView(QListView):
         self._proxy.setSourceModel(self._fs_model)
 
         self.setModel(self._proxy)
+        self._fs_model.directoryLoaded.connect(self._on_directory_loaded)
         self._set_root(self._current_path)
 
         self._proxy.sort(0, Qt.SortOrder.AscendingOrder)
 
         self.doubleClicked.connect(self._on_double_clicked)
         self.selectionModel().selectionChanged.connect(lambda: self.selection_changed.emit())
+        # Repaint visible items when any folder size finishes ("..." -> real size)
+        get_dir_size_manager().size_ready.connect(self._on_size_ready)
+
+    def _on_size_ready(self, _path: str, _size: int):
+        self.viewport().update()
 
     def mousePressEvent(self, event: QMouseEvent):
         """Middle-click opens folder in a new tab."""
@@ -117,7 +221,14 @@ class IconView(QListView):
     def _set_root(self, path: str):
         root_index = self._fs_model.index(path)
         proxy_root = self._proxy.mapFromSource(root_index)
-        self.setRootIndex(proxy_root)
+        if proxy_root.isValid():  # never clobber a good root with an unresolvable one
+            self.setRootIndex(proxy_root)
+
+    def _on_directory_loaded(self, path: str):
+        """The model resolves directories asynchronously; once our root path is
+        loaded its proxy mapping can be resolved, so re-anchor the root index."""
+        if path == self._current_path:
+            self._set_root(self._current_path)
 
     def navigate_to(self, path: str):
         if not os.path.isdir(path):
@@ -153,13 +264,20 @@ class IconView(QListView):
         return self._proxy.rowCount(self.rootIndex())
 
     def get_selected_size(self) -> int:
+        """Byte total of the selection; folder sizes come from the size cache."""
         total = 0
+        manager = get_dir_size_manager()
         for path in self.get_selected_paths():
             try:
-                if os.path.isfile(path):
-                    total += os.path.getsize(path)
+                st = os.lstat(path)
             except OSError:
-                pass
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                size = manager.request_size(path)
+                if size is not None:
+                    total += size
+            else:
+                total += int(st.st_size)
         return total
 
     def set_show_hidden(self, show: bool):

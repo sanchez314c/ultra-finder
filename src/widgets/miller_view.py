@@ -2,8 +2,9 @@
 
 import os
 
+from PyQt6 import sip
 from PyQt6.QtCore import QDir, QModelIndex, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QFileSystemModel, QFontMetrics, QKeyEvent, QMouseEvent, QPainter
+from PyQt6.QtGui import QFont, QFontMetrics, QKeyEvent, QMouseEvent, QPainter
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -13,13 +14,83 @@ from PyQt6.QtWidgets import (
     QSplitter,
     QStyle,
     QStyleOption,
+    QStyleOptionViewItem,
     QTreeView,
     QWidget,
 )
 
+from core.dir_size import DirSizeToolTipModel, format_size, get_dir_size_manager
+from core.file_tags import get_tag
 from widgets.folders_first_proxy import FoldersFirstProxy
 from widgets.ghost_delegate import GhostDelegate
 from widgets.preview_panel import PreviewPanel
+
+
+def _guarded_single_shot(msec: int, widget: QWidget, callback, *args):
+    """QTimer.singleShot that safely no-ops if the widget's C++ object has been
+    deleted by the time the timer fires (pending timers on deleteLater'd views
+    must never touch dead C++ objects)."""
+
+    def run():
+        try:
+            if sip.isdeleted(widget):
+                return
+        except RuntimeError:
+            return
+        try:
+            callback(*args)
+        except RuntimeError:
+            return  # C++ object died between the check and the call
+
+    QTimer.singleShot(msec, run)
+
+
+class MillerSizeDelegate(GhostDelegate):
+    """GhostDelegate that draws the real file/folder size right-aligned.
+
+    Files show their size immediately; folders show "..." until the shared
+    DirSizeManager finishes the walk and emits size_ready. The name is painted
+    into a trimmed rect so it never collides with the size text.
+    """
+
+    SIZE_AREA_WIDTH = 58  # reserved right-hand zone for the size text
+    MIN_WIDTH_FOR_SIZE = 170  # narrower rows skip the size text (tooltip has it)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._sizes = get_dir_size_manager()
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
+        path = self._resolve_path(index)
+        if not path or option.rect.width() < self.MIN_WIDTH_FOR_SIZE:
+            super().paint(painter, option, index)
+            return
+
+        # Name + ghost + tag dot inside the trimmed rect (size zone excluded)
+        trimmed = QStyleOptionViewItem(option)
+        trimmed.rect = option.rect.adjusted(0, 0, -(self.SIZE_AREA_WIDTH + 6), 0)
+        super().paint(painter, trimmed, index)
+
+        size = self._sizes.request_size(path)  # triggers the async walk for folders
+        size_text = format_size(size) if size is not None else "..."
+
+        if path not in self._tag_cache:
+            self._tag_cache[path] = get_tag(path)
+        right_pad = 4 + 12 if self._tag_cache[path] else 4  # keep clear of tag dots
+
+        painter.save()
+        font = QFont(option.font)
+        font.setPointSizeF(max(7.0, option.font.pointSizeF() - 1.0))
+        painter.setFont(font)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        color = option.palette.color(
+            option.palette.ColorRole.HighlightedText if selected else option.palette.ColorRole.Text
+        )
+        color.setAlpha(170)
+        painter.setPen(color)
+        text_rect = option.rect.adjusted(0, 0, -right_pad, 0)
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, size_text)
+        painter.restore()
 
 
 class MillerColumn(QTreeView):
@@ -31,6 +102,7 @@ class MillerColumn(QTreeView):
     ICON_WIDTH = 24  # icon + padding
     DIR_ARROW_WIDTH = 16  # directory disclosure arrow
     ITEM_PADDING = 28  # left + right padding
+    SIZE_RESERVE_WIDTH = 64  # right-aligned real-size text (MillerSizeDelegate zone + gap)
     MAX_ROWS_TO_SCAN = 500  # cap row scanning for performance
 
     item_activated = pyqtSignal(str, int)  # path, column_index
@@ -61,8 +133,8 @@ class MillerColumn(QTreeView):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._on_context_menu)
 
-        # Ghost delegate for cut-file opacity
-        self._ghost_delegate = GhostDelegate(self)
+        # Ghost delegate for cut-file opacity + real sizes right-aligned
+        self._ghost_delegate = MillerSizeDelegate(self)
         self.setItemDelegate(self._ghost_delegate)
 
         # Drag & drop
@@ -72,8 +144,8 @@ class MillerColumn(QTreeView):
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
 
-        # Model
-        self._fs_model = QFileSystemModel()
+        # Model (tooltips carry the real file/folder size)
+        self._fs_model = DirSizeToolTipModel()
         self._fs_model.setRootPath(path)
         self._fs_model.setFilter(QDir.Filter.AllEntries | QDir.Filter.NoDotAndDotDot | QDir.Filter.AllDirs)
         self._fs_model.setReadOnly(False)
@@ -110,13 +182,31 @@ class MillerColumn(QTreeView):
         self._resize_timer.timeout.connect(self._auto_resize_width)
         self._resize_timer.start(150)
 
-    def _auto_resize_width(self, _path: str = ""):
+        # Repaint rows when any folder size finishes ("..." -> real size)
+        get_dir_size_manager().size_ready.connect(self._on_size_ready)
+
+    def _on_size_ready(self, _path: str, _size: int):
+        self.viewport().update()
+
+    def _auto_resize_width(self, path: str = ""):
         """Auto-adjust column width to fit the longest filename. THE critical feature.
         Sets initial preferred width; user can drag splitter handles to override."""
         fm = QFontMetrics(self.font())
         max_width = self.MIN_COLUMN_WIDTH
 
         root = self.rootIndex()
+        if not root.isValid():
+            # Cold start: the model resolved this directory asynchronously after
+            # construction, so the root index set in __init__ was unresolvable.
+            # Re-anchor now that mappings can be built, then size against it.
+            src = self._fs_model.index(path or self._path)
+            if src.isValid():
+                proxy_root = self._proxy.mapFromSource(src)
+                if proxy_root.isValid():
+                    self.setRootIndex(proxy_root)
+                    root = proxy_root
+        if not root.isValid():
+            return  # still unresolved; the next directoryLoaded retries
         row_count = self.model().rowCount(root)
 
         for row in range(min(row_count, self.MAX_ROWS_TO_SCAN)):
@@ -126,7 +216,13 @@ class MillerColumn(QTreeView):
                 text_width = fm.horizontalAdvance(str(name))
                 source_idx = self._proxy.mapToSource(index)
                 is_dir = self._fs_model.isDir(source_idx)
-                row_width = self.ICON_WIDTH + text_width + self.ITEM_PADDING + (self.DIR_ARROW_WIDTH if is_dir else 0)
+                row_width = (
+                    self.ICON_WIDTH
+                    + text_width
+                    + self.ITEM_PADDING
+                    + self.SIZE_RESERVE_WIDTH
+                    + (self.DIR_ARROW_WIDTH if is_dir else 0)
+                )
                 max_width = max(max_width, row_width)
 
         self._preferred_width = min(max(max_width, self.MIN_COLUMN_WIDTH), self.MAX_COLUMN_WIDTH)
@@ -309,9 +405,9 @@ class MillerView(QWidget):
 
         if activate:
             # Scroll to the new column after it sizes itself
-            QTimer.singleShot(200, lambda: self._scroll_to_end())
+            _guarded_single_shot(200, self, self._scroll_to_end)
 
-        QTimer.singleShot(200, self._update_container_size)
+        _guarded_single_shot(200, self, self._update_container_size)
 
     def _scroll_to_end(self):
         self._update_container_size()
@@ -388,7 +484,7 @@ class MillerView(QWidget):
             self._add_column(p, activate=False)
 
         # Scroll to end
-        QTimer.singleShot(300, self._scroll_to_end)
+        _guarded_single_shot(300, self, self._scroll_to_end)
         self.directory_changed.emit(path)
 
     def current_path(self) -> str:

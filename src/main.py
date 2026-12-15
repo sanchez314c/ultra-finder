@@ -24,6 +24,9 @@ def main():
 
     app = QApplication(sys.argv)
     app.setApplicationName("UltraFinder")
+    # Unique desktop/app id: Wayland app_id + X11 WM_CLASS derive from this.
+    # Keep lowercase-simple so Hyprland window rules can match class ^ultrafinder$.
+    app.setDesktopFileName("ultrafinder")
     from __version__ import __version__
 
     app.setApplicationVersion(__version__)
@@ -55,11 +58,12 @@ def main():
     # Apply persisted window opacity
     window.setWindowOpacity(settings.appearance.window_opacity)
 
-    # Navigate to specified path if provided
+    window.show()
+    # External paths from CLI: same load behavior as a picker pick / drop —
+    # navigate the active panel, never copy or move anything.
     if args.path and os.path.isdir(args.path):
         window.panel1.navigate_to(args.path)
-
-    window.show()
+        window.status.showMessage(f"Opened {args.path}", 3000)
 
     sys.exit(app.exec())
 
