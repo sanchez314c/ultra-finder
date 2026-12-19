@@ -81,3 +81,5 @@ backup-*/
 # ─── PyInstaller ──────────────────────────────────────
 *.spec
 !ultrafinder.spec
+!.env.example
+node_modules/
