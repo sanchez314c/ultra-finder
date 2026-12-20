@@ -1,10 +1,44 @@
 """Custom frameless title bar — Neo-Noir Glass Monitor design system."""
 
+import math
 import os
 
-from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtGui import QMouseEvent, QPainter, QPixmap
+from PyQt6.QtCore import QPoint, QPointF, QSize, Qt
+from PyQt6.QtGui import QColor, QIcon, QMouseEvent, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStyle, QStyleOption, QWidget
+
+
+def _outline_icon(kind: str, color: str = "#9aa0aa", size: int = 18) -> QIcon:
+    """Stroke-outline icons for the flat title-bar actions (info, settings).
+
+    Painted — not font glyphs — so they render as clean outlines on every
+    machine instead of filled emoji-style symbols.
+    """
+    px = QPixmap(size, size)
+    px.fill(Qt.GlobalColor.transparent)
+    p = QPainter(px)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor(color))
+    pen.setWidthF(1.4)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    c = size / 2
+    if kind == "info":
+        p.drawEllipse(QPointF(c, c), 6.2, 6.2)  # outline circle
+        p.drawPoint(QPointF(c, c - 2.6))  # i-dot (round pen cap)
+        p.drawLine(QPointF(c, c + 0.4), QPointF(c, c + 3.6))  # i-stem
+    elif kind == "settings":
+        p.drawEllipse(QPointF(c, c), 2.6, 2.6)  # inner ring
+        p.drawEllipse(QPointF(c, c), 4.6, 4.6)  # outer ring
+        for i in range(8):
+            a = math.radians(i * 45)
+            r1, r2 = 5.6, 7.4
+            p.drawLine(
+                QPointF(c + r1 * math.cos(a), c + r1 * math.sin(a)),
+                QPointF(c + r2 * math.cos(a), c + r2 * math.sin(a)),
+            )
+    p.end()
+    return QIcon(px)
 
 
 class TitleBar(QWidget):
@@ -60,21 +94,27 @@ class TitleBar(QWidget):
         # Spacer
         layout.addStretch(1)
 
-        # --- FLAT action icons (About + Settings) grouped tight ---
-        self.about_btn = QPushButton("\u2139")  # info symbol
+        # --- FLAT action icons (About + Settings) grouped tight — outline style ---
+        self.about_btn = QPushButton()
+        self.about_btn.setIcon(_outline_icon("info"))
+        self.about_btn.setIconSize(QSize(18, 18))
         self.about_btn.setObjectName("titleBarAction")
         self.about_btn.setToolTip("About")
         self.about_btn.setFixedSize(24, 24)
         self.about_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.about_btn.setText("")
         layout.addWidget(self.about_btn)
 
         layout.addSpacing(2)
 
-        self.settings_btn = QPushButton("\u2699")  # gear symbol
+        self.settings_btn = QPushButton()
+        self.settings_btn.setIcon(_outline_icon("settings"))
+        self.settings_btn.setIconSize(QSize(18, 18))
         self.settings_btn.setObjectName("titleBarAction")
         self.settings_btn.setToolTip("Preferences")
         self.settings_btn.setFixedSize(24, 24)
         self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_btn.setText("")
         layout.addWidget(self.settings_btn)
 
         # 10px gap between action icons and window controls

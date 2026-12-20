@@ -83,6 +83,176 @@ class DesktopDetectionTests(unittest.TestCase):
         self.assertEqual(RESIZE_GRAB_WIDTH, 6)
 
 
+class CompositorChromeRuleTests(unittest.TestCase):
+    """On Hyprland the app installs its own chrome rule at startup — no user
+    compositor config edit. Everywhere else it is a silent no-op (the
+    app-chrome fallback renders itself and is the verified out-of-the-box
+    path, e.g. Ubuntu)."""
+
+    def test_installs_rule_on_hyprland(self):
+        import unittest.mock
+
+        from core import desktop
+
+        with unittest.mock.patch.object(desktop.subprocess, "run") as run:
+            run.return_value = unittest.mock.Mock(returncode=0, stdout="ok")
+            ok = desktop.ensure_compositor_chrome({"HYPRLAND_INSTANCE_SIGNATURE": "s"})
+        self.assertTrue(ok)
+        cmd = run.call_args[0][0]
+        self.assertEqual(cmd[:2], ["hyprctl", "eval"])
+        self.assertIn("hl.window_rule", cmd[2])
+        self.assertIn('class = "ultrafinder"', cmd[2])
+        self.assertIn("rounding = 20", cmd[2])
+        self.assertIn("border_size = 0", cmd[2])
+        self.assertIn("hyprbars:no_bar", cmd[2])
+        self.assertIn("1600 900", cmd[2])
+
+    def test_noop_off_hyprland(self):
+        import unittest.mock
+
+        from core import desktop
+
+        with unittest.mock.patch.object(desktop.subprocess, "run") as run:
+            ok = desktop.ensure_compositor_chrome({"XDG_CURRENT_DESKTOP": "GNOME"})
+        self.assertFalse(ok)
+        run.assert_not_called()
+
+    def test_survives_missing_hyprctl(self):
+        import unittest.mock
+
+        from core import desktop
+
+        with unittest.mock.patch.object(desktop.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertFalse(desktop.ensure_compositor_chrome({"HYPRLAND_INSTANCE_SIGNATURE": "s"}))
+
+    def test_main_calls_ensure_before_window_show(self):
+        with open(os.path.join(REPO, "src", "main.py")) as f:
+            src = f.read()
+        self.assertIn("ensure_compositor_chrome()", src)
+        self.assertLess(
+            src.index("ensure_compositor_chrome()"),
+            src.index("window.show()"),
+            "the rule must be installed before the window maps",
+        )
+
+
+class ThemeQssZoomTests(unittest.TestCase):
+    """font_scale in generate_qss scales every px font size (zoom engine)."""
+
+    def test_font_scale_multiplies_px_sizes(self):
+        import re
+
+        from core.themes import generate_qss
+
+        base = generate_qss("neo-noir-glass")
+        scaled = generate_qss("neo-noir-glass", font_scale=1.5)
+        self.assertTrue(base)
+        base_sizes = [int(x) for x in re.findall(r"font-size: (\d+)px", base)]
+        scaled_sizes = [int(x) for x in re.findall(r"font-size: (\d+)px", scaled)]
+        self.assertTrue(base_sizes)
+        self.assertEqual(len(base_sizes), len(scaled_sizes))
+        for b, s in zip(base_sizes, scaled_sizes):
+            self.assertEqual(s, max(8, round(b * 1.5)))
+
+    def test_font_scale_default_is_identity(self):
+        from core.themes import generate_qss
+
+        self.assertEqual(generate_qss("neo-noir-glass"), generate_qss("neo-noir-glass", font_scale=1.0))
+
+
+# ─────────────────────────── dual pane / tab join ───────────────────────────
+
+class SplitPaneTests(unittest.TestCase):
+    """Two tabs join into a left/right split; the sidebar centers between
+    the panes in split view and returns to the left edge in single pane."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+        os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        import app as appmod
+
+        cls.appmod = appmod
+
+    def _make_window(self):
+        try:
+            win = self.appmod.UltraFinderApp()
+        finally:
+            pass
+        win.show()
+        self.app.processEvents()
+        self.addCleanup(win.close)
+        self.addCleanup(self.app.processEvents)
+        return win
+
+    def _win(self):
+        import tempfile
+
+        win = self._make_window()
+        self._tmp = tempfile.mkdtemp(prefix="uf-split-")
+        win.panel1.add_tab(self._tmp)
+        win.panel1.tab_bar.setCurrentIndex(win.panel1.tab_bar.count() - 1)
+        return win
+
+    def test_dual_pane_moves_sidebar_to_center(self):
+        win = self._win()
+        self.assertEqual(win.body_splitter.indexOf(win.sidebar), 0)
+        win._toggle_dual_pane(True)
+        self.assertTrue(win._dual_pane)
+        self.assertEqual(win.body_splitter.indexOf(win.panel1), 0)
+        self.assertEqual(win.body_splitter.indexOf(win.sidebar), 1)
+        self.assertEqual(win.body_splitter.indexOf(win.panel2), 2)
+        self.assertTrue(win.panel2.isVisibleTo(win.body_splitter))
+        win._toggle_dual_pane(False)
+        self.assertEqual(win.body_splitter.indexOf(win.sidebar), 0)
+        self.assertFalse(win.panel2.isVisibleTo(win.body_splitter))
+
+    def test_move_tab_to_other_pane_enables_split_and_centers_sidebar(self):
+        win = self._win()
+        moved_path = win.panel1.current_path()
+        win.panel1.move_tab_requested.emit(win.panel1.tab_bar.currentIndex())
+        self.assertTrue(win._dual_pane)
+        self.assertEqual(win.body_splitter.indexOf(win.sidebar), 1)
+        self.assertEqual(win.panel2.current_path(), moved_path)
+        self.assertGreaterEqual(win.panel1.tab_bar.count(), 1)
+
+    def test_take_tab_refuses_last_tab(self):
+        win = self._win()
+        # Session restore may add extra tabs on boot; normalize to exactly 2.
+        while win.panel1.tab_bar.count() > 2:
+            win.panel1.take_tab(0)
+        first = win.panel1.take_tab(0)
+        self.assertIsNotNone(first)
+        self.assertIsNone(win.panel1.take_tab(0))  # one tab left: refused
+        self.assertEqual(win.panel1.tab_bar.count(), 1)
+
+    def test_tab_drop_from_other_pane_moves_it(self):
+        win = self._win()
+        kept_path = win.panel1.current_path()
+        win._on_tab_drop(win.panel2, "left", win.panel1.tab_bar.currentIndex())
+        self.assertTrue(win._dual_pane)
+        self.assertEqual(win.panel2.current_path(), kept_path)
+
+    def test_typed_path_navigates(self):
+        import tempfile as tf
+
+        win = self._win()
+        target = tf.mkdtemp(prefix="uf-goto-")
+        win.panel1.toolbar.path_field.setText(target)
+        win.panel1.toolbar._emit_path()
+        self.assertEqual(win.panel1.current_path(), target)
+
+    def test_path_error_signal_on_missing_folder(self):
+        win = self._win()
+        seen = []
+        win.panel1.path_error.connect(seen.append)
+        win.panel1.toolbar.path_field.setText("/definitely/not/a/real/dir-xyz")
+        win.panel1.toolbar._emit_path()
+        self.assertTrue(seen and "No such folder" in seen[0])
+
+
 # ─────────────────────── Hyprland controls (fake exec) ───────────────────────
 
 def _clients_fixture(ours_address="0xAAA", extra_ours=False):
@@ -498,6 +668,25 @@ class WindowBehaviorTests(unittest.TestCase):
         self.assertFalse(win.shadow_frame._shadow_enabled)
         self.assertFalse(win.container._mask_enabled)
         self.assertEqual(win._grab_margin(), 6)
+
+    def test_zoom_scales_the_stylesheet(self):
+        """Zoom must change the STYLESHEET px sizes — the QSS beats the app
+        font, so the old app-font-only zoom had no visible effect."""
+        import re
+
+        from PyQt6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        win = self._make_window()
+        before = app.styleSheet()
+        win._zoom_level = 2
+        win._apply_zoom()
+        after = app.styleSheet()
+        self.assertNotEqual(before, after)
+        self.assertIn("font-size: 15px", after)  # 13px base + 2 zoom steps
+        win._zoom_level = 0
+        win._apply_zoom()
+        self.assertIn("font-size: 13px", app.styleSheet())  # reset restores
 
     def test_window_geometry_and_id(self):
         win = self._make_window()

@@ -4,11 +4,14 @@ import os
 import subprocess
 
 from PyQt6.QtCore import QEvent, QPointF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QKeyEvent, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QAction, QColor, QDrag, QIcon, QKeyEvent, QPainter, QPen, QPixmap, QKeySequence
+from PyQt6.QtCore import QMimeData
 from PyQt6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QStackedWidget,
     QStyle,
@@ -55,6 +58,63 @@ class TabData:
         self.history_index: int = 0
 
 
+TAB_DRAG_MIME = "application/x-ultrafinder-tab"
+
+
+class JoinableTabBar(QTabBar):
+    """Tab bar that can hand tabs to the other pane: context-menu actions
+    plus drag a tab outside the bar onto the other pane's tab bar."""
+
+    move_to_other_pane = pyqtSignal(int)
+    tab_drop_received = pyqtSignal(str, int)  # (source pane role, source index)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pane_role = "left"
+        self._press_index = -1
+        self._press_pos = QPointF()
+        self.setAcceptDrops(True)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_index = self.tabAt(event.position())
+            self._press_pos = event.position()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if not (event.buttons() & Qt.MouseButton.LeftButton) or self._press_index < 0:
+            return
+        if (event.position() - self._press_pos).manhattanLength() < QApplication.startDragDistance():
+            return
+        if self.rect().contains(event.position().toPoint()):
+            return  # inside the bar: QTabBar's own reorder drag takes over
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData(TAB_DRAG_MIME, f"{self.pane_role}|{self._press_index}".encode())
+        drag.setMimeData(mime)
+        drag.exec(Qt.DropAction.MoveAction)
+        self._press_index = -1
+
+    def dragEnterEvent(self, e):
+        if e.source() is not self and e.mimeData().hasFormat(TAB_DRAG_MIME):
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e):
+        if e.source() is not self and e.mimeData().hasFormat(TAB_DRAG_MIME):
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dropEvent(self, e):
+        data = bytes(e.mimeData().data(TAB_DRAG_MIME)).decode()
+        src_role, _, src_index = data.rpartition("|")
+        self.tab_drop_received.emit(src_role, int(src_index))
+        e.acceptProposedAction()
+
+
 class FilePanel(QWidget):
     """Complete file panel with tabs, toolbar, view, and path bar."""
 
@@ -63,6 +123,9 @@ class FilePanel(QWidget):
     preview_requested = pyqtSignal(str)  # spacebar Quick Look (list/icon modes)
     new_window_requested = pyqtSignal()
     dual_pane_requested = pyqtSignal(bool)
+    move_tab_requested = pyqtSignal(int)  # move tab `index` to the other pane
+    tab_drop_received = pyqtSignal(str, int)  # (source pane role, source index)
+    path_error = pyqtSignal(str)  # typed path does not exist
 
     def __init__(self, initial_path: str | None = None, parent=None):
         super().__init__(parent)
@@ -81,6 +144,57 @@ class FilePanel(QWidget):
         self._setup_ui()
         self.add_tab(self._initial_path)
 
+        # Ctrl+L: focus the typed-path field (Finder/GNOME Files convention)
+        go_action = QAction(self)
+        go_action.setShortcut(QKeySequence("Ctrl+L"))
+        go_action.triggered.connect(self.toolbar.focus_path_field)
+        self.addAction(go_action)
+
+    @property
+    def pane_role(self) -> str:
+        return self.tab_bar.pane_role
+
+    @pane_role.setter
+    def pane_role(self, role: str):
+        self.tab_bar.pane_role = role
+
+    def _show_tab_menu(self, pos):
+        index = self.tab_bar.tabAt(pos)
+        if index < 0:
+            return
+        self.tab_bar.setCurrentIndex(index)
+        menu = QMenu(self)
+        move = menu.addAction("Move to Other Pane")
+        move.setToolTip("Moves this tab into the other pane and turns on split view")
+        move.triggered.connect(lambda: self.move_tab_requested.emit(index))
+        menu.addSeparator()
+        reopen = menu.addAction("Reopen Closed Tab")
+        reopen.setEnabled(bool(self._closed_tabs))
+        reopen.triggered.connect(self.reopen_closed_tab)
+        close = menu.addAction("Close Tab")
+        close.setEnabled(self.tab_bar.count() > 1)
+        close.triggered.connect(lambda: self._close_tab(self.tab_bar.tabAt(pos)))
+        menu.exec(self.tab_bar.mapToGlobal(pos))
+
+    def take_tab(self, index: int) -> TabData | None:
+        """Remove the tab at *index* and return its state (moves between panes).
+
+        Returns None when the panel has only this tab left — a pane always
+        keeps at least one tab.
+        """
+        if self.tab_bar.count() <= 1 or not (0 <= index < len(self._tabs_data)):
+            return None
+        tab = self._tabs_data.pop(index)
+        self.tab_bar.removeTab(index)
+        return tab
+
+    def receive_tab(self, tab: TabData):
+        """Adopt a tab from the other pane and make it current."""
+        self._tabs_data.append(tab)
+        index = self.tab_bar.addTab(os.path.basename(tab.path) or tab.path)
+        self._install_close_button(index)
+        self.tab_bar.setCurrentIndex(index)
+
     def paintEvent(self, event):
         """Paint QSS background — required for plain QWidget with WA_TranslucentBackground."""
         opt = QStyleOption()
@@ -94,14 +208,19 @@ class FilePanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # Tab bar — close buttons are custom QPushButtons per tab
-        self.tab_bar = QTabBar()
+        # Tab bar — close buttons are custom QPushButtons per tab; the bar
+        # supports tab context menu + drag between panes (JoinableTabBar)
+        self.tab_bar = JoinableTabBar()
         self.tab_bar.setObjectName("panelTabBar")
         self.tab_bar.setTabsClosable(False)  # We add our own close buttons
         self.tab_bar.setMovable(True)
         self.tab_bar.setExpanding(False)
         self.tab_bar.setDrawBase(False)
         self.tab_bar.currentChanged.connect(self._on_tab_changed)
+        self.tab_bar.move_to_other_pane.connect(self.move_tab_requested.emit)
+        self.tab_bar.tab_drop_received.connect(self.tab_drop_received.emit)
+        self.tab_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tab_bar.customContextMenuRequested.connect(self._show_tab_menu)
         layout.addWidget(self.tab_bar)
 
         # Toolbar
@@ -116,6 +235,9 @@ class FilePanel(QWidget):
         # Wire toolbar search field to the quick filter
         self.toolbar.search_text_changed.connect(self._apply_name_filter)
         self.toolbar.search_clicked.connect(self._show_filter_bar)
+        # Wire typed-path entry to navigation (Ctrl+L focuses it)
+        self.toolbar.path_submitted.connect(self.navigate_to)
+        self.toolbar.path_error.connect(self.path_error.emit)
         layout.addWidget(self.toolbar)
 
         # Quick Filter bar (hidden by default, toggle with Ctrl+F)

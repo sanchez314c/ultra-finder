@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PyQt6.QtWidgets import QApplication
 
 from app import UltraFinderApp
+from core.desktop import ensure_compositor_chrome
 from core.settings import Settings
 from core.themes import THEME_REGISTRY, build_palette, generate_qss, get_theme_names
 
@@ -52,6 +53,11 @@ def main():
         if os.path.exists(theme_path):
             with open(theme_path, "r") as f:
                 app.setStyleSheet(f.read())
+
+    # Hyprland sessions: install THIS app's compositor chrome rule before the
+    # window maps (rounded corners, no decoration bar, no border). No-op
+    # everywhere else — the app-chrome fallback is the out-of-the-box look.
+    ensure_compositor_chrome()
 
     window = UltraFinderApp()
 

@@ -572,6 +572,7 @@ class UltraFinderApp(QMainWindow):
         self._show_hidden = False
         self._zoom_level = 0  # 0 = default, positive = zoomed in, negative = zoomed out
         self._base_font_size = 13  # matches QSS default
+        self._font_scale = 1.0  # zoom scale factor applied to the theme QSS
 
         # Edge resize state
         self._resize_edge = None  # None, or combination of 'top','bottom','left','right'
@@ -680,28 +681,24 @@ class UltraFinderApp(QMainWindow):
         self.body_splitter.setHandleWidth(2)
         self.body_splitter.setChildrenCollapsible(False)
 
-        # Sidebar
+        # Sidebar (moves to the CENTER between panes in dual-pane mode —
+        # see _apply_body_layout)
         self.sidebar = Sidebar()
         self.sidebar.location_clicked.connect(self._on_sidebar_navigate)
         self.sidebar.tag_filter_requested.connect(self._on_tag_filter)
         self.body_splitter.addWidget(self.sidebar)
 
-        # Main content area with splitter for dual pane
-        self.panel_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.panel_splitter.setHandleWidth(1)
-        self.panel_splitter.setChildrenCollapsible(False)
-
         # Primary file panel
         home = os.path.expanduser("~")
         self.panel1 = FilePanel(initial_path=home)
-        self.panel_splitter.addWidget(self.panel1)
+        self.panel1.pane_role = "left"
+        self.body_splitter.addWidget(self.panel1)
 
-        # Secondary panel (hidden by default)
+        # Secondary panel (hidden by default; shown by dual pane / tab join)
         self.panel2 = FilePanel(initial_path=home)
+        self.panel2.pane_role = "right"
         self.panel2.hide()
-        self.panel_splitter.addWidget(self.panel2)
-
-        self.body_splitter.addWidget(self.panel_splitter)
+        self.body_splitter.addWidget(self.panel2)
 
         # Drop Stack (staging area — hidden by default, toggle with View menu)
         self.drop_stack = DropStack()
@@ -711,10 +708,7 @@ class UltraFinderApp(QMainWindow):
         self.drop_stack.move_requested.connect(lambda srcs, dest: self.copy_queue.enqueue(srcs, dest, "cut"))
         self.body_splitter.addWidget(self.drop_stack)
 
-        self.body_splitter.setSizes([180, 800])  # sidebar default width
-        self.body_splitter.setStretchFactor(0, 0)  # sidebar doesn't stretch
-        self.body_splitter.setStretchFactor(1, 1)  # panels stretch
-        self.body_splitter.setStretchFactor(2, 0)  # drop stack doesn't stretch
+        self._apply_body_layout()
 
         # Vertical splitter: body above, terminal below
         self.main_vsplit = QSplitter(Qt.Orientation.Vertical)
@@ -749,6 +743,13 @@ class UltraFinderApp(QMainWindow):
         self.panel2.selection_changed.connect(self._update_status)
         self.panel2.directory_changed.connect(self._update_status)
         self.panel2.preview_requested.connect(self._quick_look)
+        self.panel2.dual_pane_requested.connect(self._toggle_dual_pane)
+
+        # Tab join/move between panes + typed-path errors → status bar
+        for panel in (self.panel1, self.panel2):
+            panel.move_tab_requested.connect(lambda idx, p=panel: self._move_tab_to_other_pane(p, idx))
+            panel.tab_drop_received.connect(lambda role, idx, p=panel: self._on_tab_drop(p, role, idx))
+            panel.path_error.connect(self.status.showMessage)
 
     def _build_menus(self):
         """Build traditional File/Edit/View/Go menu bar."""
@@ -1144,12 +1145,23 @@ class UltraFinderApp(QMainWindow):
         self._apply_zoom()
 
     def _apply_zoom(self):
-        """Apply font size zoom to the entire application."""
+        """Apply font zoom by REGENERATING the theme QSS with a font scale.
+
+        Root-cause fix (2026-12-15): the theme stylesheet sets explicit px
+        font sizes on every widget, and a stylesheet beats the application
+        font — the old application-font-only zoom had no visible effect on
+        any themed widget. Zoom now scales the stylesheet itself.
+        """
         new_size = self._base_font_size + self._zoom_level
         new_size = max(8, min(24, new_size))  # clamp 8-24px
+        self._font_scale = new_size / self._base_font_size
         font = QApplication.instance().font()
         font.setPixelSize(new_size)
         QApplication.instance().setFont(font)
+        from core.themes import generate_qss
+
+        theme = self._settings.appearance.theme or "neo-noir-glass"
+        QApplication.instance().setStyleSheet(generate_qss(theme, font_scale=self._font_scale))
         self.status.showMessage(f"Zoom: {new_size}px", 2000)
 
     def _setup_shortcuts(self):
@@ -1193,13 +1205,71 @@ class UltraFinderApp(QMainWindow):
             self.status.showMessage(f"No files tagged '{tag_name}' in {os.path.basename(current)}")
 
     def _toggle_dual_pane(self, checked: bool):
-        self._dual_pane = checked
-        if checked:
-            self.panel2.show()
+        self._set_dual_pane(checked, follow_panel1=checked)
+
+    def _set_dual_pane(self, on: bool, follow_panel1: bool = True):
+        """Show/hide the second pane and re-layout the body.
+
+        When follow_panel1 is set (plain toggle), the second pane starts at
+        the first pane's folder. Tab moves/joins pass follow_panel1=False so
+        the moved tab keeps its own folder.
+        """
+        self._dual_pane = on
+        self.panel2.setVisible(on)
+        if on and follow_panel1:
             self.panel2.navigate_to(self.panel1.current_path())
-            self.panel_splitter.setSizes([500, 500])
+        self._apply_body_layout()
+        if hasattr(self, "_dual_pane_action"):
+            self._dual_pane_action.setChecked(on)
+
+    def _apply_body_layout(self):
+        """Order the body splitter for the current pane mode.
+
+        Single pane: [sidebar | panel1 | drop stack].
+        Dual pane:   [panel1 | sidebar | panel2 | drop stack] — the favorites/
+        locations/tags sidebar sits BETWEEN the two panes.
+        """
+        s = self.body_splitter
+        if self._dual_pane:
+            order = [self.panel1, self.sidebar, self.panel2, self.drop_stack]
         else:
-            self.panel2.hide()
+            order = [self.sidebar, self.panel1, self.panel2, self.drop_stack]
+        for i, widget in enumerate(order):
+            s.insertWidget(i, widget)
+        self.panel2.setVisible(self._dual_pane)
+        wanted = {
+            id(self.sidebar): 180,
+            id(self.panel1): 500,
+            id(self.panel2): 500,
+            id(self.drop_stack): 120,
+        }
+        visible = [w for w in order if not w.isHidden()]
+        s.setSizes([wanted[id(w)] for w in visible])
+        for i, widget in enumerate(order):
+            s.setStretchFactor(i, 1 if widget in (self.panel1, self.panel2) else 0)
+
+    def _move_tab_to_other_pane(self, src: FilePanel, index: int):
+        """Move a tab into the other pane; turns on split view (centered
+        sidebar) if it is not already on. Each pane keeps at least one tab."""
+        other = self.panel2 if src is self.panel1 else self.panel1
+        was_dual = self._dual_pane
+        if not was_dual:
+            self._set_dual_pane(True, follow_panel1=False)
+        tab = src.take_tab(index)
+        if tab is None:
+            self.status.showMessage("A pane needs at least one tab", 3000)
+            if not was_dual:
+                self._set_dual_pane(False, follow_panel1=False)
+            return
+        other.receive_tab(tab)
+        other.setFocus()
+
+    def _on_tab_drop(self, target: FilePanel, src_role: str, src_index: int):
+        """A tab was dragged onto `target`'s tab bar from the other pane."""
+        src = self.panel1 if src_role == "left" else self.panel2
+        if src is target:
+            return
+        self._move_tab_to_other_pane(src, src_index)
 
     def _toggle_hidden(self, checked: bool):
         self._show_hidden = checked
@@ -1508,9 +1578,10 @@ class UltraFinderApp(QMainWindow):
             self.container.set_glass_tokens(tokens)
             self.shadow_frame.set_accent_color(QColor(tokens.get("accent", "#14b8a6")))
 
-        # Generate QSS from theme engine (fall back to file)
+        # Generate QSS from theme engine (fall back to file) — keep the
+        # current zoom scale so switching themes doesn't reset zoom.
         if theme in THEME_REGISTRY:
-            app.setStyleSheet(generate_qss(theme))
+            app.setStyleSheet(generate_qss(theme, font_scale=self._font_scale))
         else:
             theme_path = os.path.join(
                 os.path.dirname(os.path.abspath(__file__)), "..", "resources", "themes", f"{theme}.qss"

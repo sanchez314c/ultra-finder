@@ -8,6 +8,7 @@ edge-grab resize strips on the visible panel edge.
 """
 
 import os
+import subprocess
 
 # Panel geometry shared by both modes.
 PANEL_RADIUS = 20  # px, matches RoundedContainer._radius (Hyprland window-rule rounding)
@@ -39,6 +40,43 @@ def detect_desktop(env: dict | None = None) -> str:
 def chrome_mode() -> str:
     """Chrome mode for this session: 'compositor' (Hyprland) or 'app'."""
     return detect_desktop()
+
+
+def ensure_compositor_chrome(env: dict | None = None) -> bool:
+    """Install THIS app's compositor chrome rule on Hyprland at startup.
+
+    Hyprland's default presentation for a floating frameless window is a
+    decoration bar, border and square corners — the "double chrome" look —
+    unless a window rule says otherwise. Requiring every user to edit their
+    compositor config would break the out-of-the-box contract, so the app
+    installs its own live rule via `hyprctl eval` on Hyprland sessions.
+    Session-scoped: re-applied on every launch (and after a compositor
+    reload once the app is restarted).
+
+    Silent no-op elsewhere: without hyprctl the app-chrome fallback renders
+    the same look in-process (verified out of the box, e.g. on Ubuntu).
+
+    Returns True when the rule was installed.
+    """
+    hyprland = detect_desktop(env) if env is not None else detect_desktop()
+    if hyprland != "compositor":
+        return False
+    rule = (
+        'hl.window_rule({ name = "ultrafinder-chrome", '
+        'match = { class = "ultrafinder" }, float = true, '
+        'size = "1600 900", rounding = 20, border_size = 0, '
+        'no_blur = true, ["hyprbars:no_bar"] = true })'
+    )
+    try:
+        result = subprocess.run(
+            ["hyprctl", "eval", rule],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and "ok" in (result.stdout or "").lower()
 
 
 def is_wayland_session() -> bool:

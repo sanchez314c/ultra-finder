@@ -3,6 +3,8 @@
 from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import QButtonGroup, QHBoxLayout, QLineEdit, QSizePolicy, QToolBar, QToolButton, QWidget
 
+import os
+
 
 def _text_btn(text: str, obj_name: str, tooltip: str = "", checkable: bool = False, font_size: int = 15) -> QToolButton:
     """Create a text-based tool button with consistent sizing."""
@@ -21,6 +23,8 @@ def _text_btn(text: str, obj_name: str, tooltip: str = "", checkable: bool = Fal
 class PanelToolbar(QToolBar):
     """Toolbar with navigation buttons and view mode toggles — macOS Finder style."""
 
+    path_submitted = pyqtSignal(str)
+    path_error = pyqtSignal(str)
     back_clicked = pyqtSignal()
     forward_clicked = pyqtSignal()
     up_clicked = pyqtSignal()
@@ -55,6 +59,15 @@ class PanelToolbar(QToolBar):
         self.btn_up = _text_btn("\u2227", "navBtn", "Go Up (Alt+Up)", font_size=14)
         self.btn_up.clicked.connect(self.up_clicked.emit)
         self.addWidget(self.btn_up)
+
+        # ── Typed-path entry: type a path, Enter navigates there ──
+        self.path_field = QLineEdit()
+        self.path_field.setObjectName("pathField")
+        self.path_field.setPlaceholderText("/  type a path \u23ce")
+        self.path_field.setFixedWidth(230)
+        self.path_field.setClearButtonEnabled(True)
+        self.path_field.returnPressed.connect(self._emit_path)
+        self.addWidget(self.path_field)
 
         self._add_spacer(10)
 
@@ -128,6 +141,21 @@ class PanelToolbar(QToolBar):
         self.addWidget(self.search_field)
 
         self._add_spacer(6)
+
+    def _emit_path(self):
+        text = self.path_field.text().strip()
+        if not text:
+            return
+        expanded = os.path.expanduser(text)
+        if os.path.isdir(expanded):
+            self.path_submitted.emit(expanded)
+            self.path_field.clear()
+        else:
+            self.path_error.emit(f"No such folder: {text}")
+
+    def focus_path_field(self):
+        self.path_field.setFocus()
+        self.path_field.selectAll()
 
     def _add_spacer(self, width: int):
         s = QWidget()
