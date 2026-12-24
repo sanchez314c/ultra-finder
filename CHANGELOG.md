@@ -1,5 +1,31 @@
 # UltraFinder Changelog
 
+## v1.0.0 — Compositor Shadow + PyQt6 Strictness Fixes (2026-12-24)
+
+### Fixed
+- **Compositor shadow on Hyprland** (`core/desktop.py`): the self-installed
+  chrome rule now sets `no_shadow = false`. Omarchy's looknfeel catch-all
+  (`o.window(".*", { no_shadow = true })`) killed the drop shadow for every
+  window that didn't explicitly re-enable it — ultrafinder rendered flat
+  (rounded corners only). Verified live: rounding 20 + soft shadow.
+- **Tab-click crash** (`widgets/file_panel.py`): PyQt6 strictness —
+  `QTabBar.tabAt()` takes QPoint but `event.position()` returns QPointF;
+  clicking a tab raised TypeError and Qt aborted (SIGABRT). Now converts
+  with `.toPoint()`.
+- **Portal browse crash** (`core/portal_dialogs.py`): `QDBusConnection.connect`
+  refuses plain callables in PyQt6 — the portal Response receiver must be a
+  pyqtSlot-decorated QObject method. Folder Sync → Browse aborted with
+  TypeError before any dialog appeared. New `_PortalResponseReceiver` wires
+  the signal with the results typed as QVariantMap (QtDBus demarshals the
+  a{sv} dict before the slot runs); connect/disconnect sites updated.
+
+### Tests
+- Regression guards added: rule must carry `no_shadow = false`; a real
+  QTest mouse click on the tab bar must not abort.
+- Test hygiene: setUpClass scrubs `XDG_CURRENT_DESKTOP` too — Omarchy session
+  shells export `XDG_CURRENT_DESKTOP=Hyprland`, which made desktop detection
+  return 'compositor' inside app-mode tests run from a normal shell.
+
 ## v1.0.0 — Power Tools Wave 2 + Audit Hardening (2026-12-15)
 
 ### Added

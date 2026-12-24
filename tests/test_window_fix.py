@@ -106,6 +106,9 @@ class CompositorChromeRuleTests(unittest.TestCase):
         self.assertIn("border_size = 0", cmd[2])
         self.assertIn("hyprbars:no_bar", cmd[2])
         self.assertIn("1600 900", cmd[2])
+        # Omarchy's looknfeel catch-all sets no_shadow=true for every window;
+        # the rule must explicitly re-enable it or the window renders flat.
+        self.assertIn("no_shadow = false", cmd[2])
 
     def test_noop_off_hyprland(self):
         import unittest.mock
@@ -171,7 +174,11 @@ class SplitPaneTests(unittest.TestCase):
         from PyQt6.QtWidgets import QApplication
 
         cls.app = QApplication.instance() or QApplication([])
+        # Omarchy session shells carry BOTH signals (UWSM exports
+        # XDG_CURRENT_DESKTOP=Hyprland); scrub both or detection sees a
+        # compositor that isn't under test.
         os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        os.environ.pop("XDG_CURRENT_DESKTOP", None)
         import app as appmod
 
         cls.appmod = appmod
@@ -611,6 +618,7 @@ class WindowBehaviorTests(unittest.TestCase):
 
         cls.app = QApplication.instance() or QApplication([])
         os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        os.environ.pop("XDG_CURRENT_DESKTOP", None)
         import app as appmod
 
         cls.appmod = appmod
@@ -823,6 +831,39 @@ class WindowBehaviorTests(unittest.TestCase):
         self.assertIn("showMinimized", src)  # Qt remains the fallback
         src = inspect.getsource(type(win.title_bar)._on_maximize)
         self.assertIn("toggle_maximize", src)
+
+
+# ─────────────────────────── tab bar click (QPointF regression) ───────────────────────────
+
+class TabBarMouseTests(unittest.TestCase):
+    """PyQt6 strictness regression: QTabBar.tabAt takes QPoint while
+    event.position() is QPointF — a bare pass crashed (SIGABRT) on click."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+        os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        os.environ.pop("XDG_CURRENT_DESKTOP", None)
+        import app as appmod
+
+        cls.appmod = appmod
+
+    def test_tab_click_does_not_abort(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+
+        win = self.appmod.UltraFinderApp()
+        win.show()
+        self.app.processEvents()
+        self.addCleanup(win.close)
+        self.addCleanup(self.app.processEvents)
+        bar = win.panel1.tab_bar
+        self.assertGreater(bar.count(), 0)
+        rect = bar.tabRect(bar.count() - 1)
+        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=rect.center())
+        self.assertGreaterEqual(bar.currentIndex(), 0)
 
 
 if __name__ == "__main__":

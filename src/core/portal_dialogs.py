@@ -13,7 +13,7 @@ import os
 import re
 import uuid
 
-from PyQt6.QtCore import QByteArray, QEventLoop, QTimer, QUrl
+from PyQt6.QtCore import QByteArray, QEventLoop, QObject, QTimer, QUrl, pyqtSlot
 from PyQt6.QtWidgets import QFileDialog
 
 _PORTAL_SERVICE = "org.freedesktop.portal.Desktop"
@@ -67,6 +67,24 @@ def _local_path(uri: str) -> str:
     return uri
 
 
+class _PortalResponseReceiver(QObject):
+    """QObject slot receiver for the portal Request.Response signal.
+
+    PyQt6 requires signal receivers to be pyqtSlot-decorated methods of a
+    QObject; a bare function makes QDBusConnection.connect raise TypeError.
+    Typing the results arg as QVariantMap makes QtDBus demarshal the D-Bus
+    a{sv} dict into a plain Python dict before the slot is called.
+    """
+
+    def __init__(self, on_response):
+        super().__init__()
+        self._on_response = on_response
+
+    @pyqtSlot(int, "QVariantMap")
+    def onResponse(self, code: int, results):
+        self._on_response(code, results)
+
+
 def _add_current_folder(options: dict, directory: str | None) -> dict:
     """Set the portal current_folder option when the directory exists.
 
@@ -113,14 +131,20 @@ def _run_portal_request(method: str, title: str, options: dict, owner=None) -> l
     loop = QEventLoop()
     state: dict = {"done": False, "uris": None}
 
-    def on_response(code: int, results: dict):
+    def on_response(code: int, results):
         state["done"] = True
         uris = results.get("uris", []) if isinstance(results, dict) else []
         state["uris"] = [str(u) for u in uris] if code == 0 else []
         loop.quit()
 
+    # PyQt6 strictness: QDBusConnection.connect refuses plain callables — the
+    # receiver must be a pyqtSlot-decorated method of a QObject (crash: the
+    # bare function raised TypeError inside mousePressEvent and Qt aborted).
+    # Keep the receiver alive for the whole request (local ref through exec).
+    receiver = _PortalResponseReceiver(on_response)
+
     # Subscribe first — the Response may arrive before OpenFile even returns.
-    bus.connect("", handle, "org.freedesktop.portal.Request", "Response", on_response)
+    bus.connect("", handle, "org.freedesktop.portal.Request", "Response", receiver.onResponse)
 
     timer = QTimer()
     timer.setSingleShot(True)
@@ -138,7 +162,7 @@ def _run_portal_request(method: str, title: str, options: dict, owner=None) -> l
         )
     if not ok:
         loop.quit()
-        bus.disconnect("", handle, "org.freedesktop.portal.Request", "Response", on_response)
+        bus.disconnect("", handle, "org.freedesktop.portal.Request", "Response", receiver.onResponse)
         return None
 
     # Park the owner while the nested loop spins, so the user cannot stack a
@@ -153,7 +177,7 @@ def _run_portal_request(method: str, title: str, options: dict, owner=None) -> l
         if guard_owner and not _owner_deleted(owner):
             owner.setEnabled(True)
     try:
-        bus.disconnect("", handle, "org.freedesktop.portal.Request", "Response", on_response)
+        bus.disconnect("", handle, "org.freedesktop.portal.Request", "Response", receiver.onResponse)
     except Exception:
         pass
     if not state["done"]:

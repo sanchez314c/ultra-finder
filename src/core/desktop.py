@@ -65,7 +65,7 @@ def ensure_compositor_chrome(env: dict | None = None) -> bool:
         'hl.window_rule({ name = "ultrafinder-chrome", '
         'match = { class = "ultrafinder" }, float = true, '
         'size = "1600 900", rounding = 20, border_size = 0, '
-        'no_blur = true, ["hyprbars:no_bar"] = true })'
+        'no_blur = true, no_shadow = false, ["hyprbars:no_bar"] = true })'
     )
     try:
         result = subprocess.run(

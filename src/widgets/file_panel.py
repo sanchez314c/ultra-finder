@@ -77,7 +77,8 @@ class JoinableTabBar(QTabBar):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self._press_index = self.tabAt(event.position())
+            # PyQt6 is strict: QTabBar.tabAt takes QPoint, event.position() is QPointF.
+            self._press_index = self.tabAt(event.position().toPoint())
             self._press_pos = event.position()
         super().mousePressEvent(event)
 
